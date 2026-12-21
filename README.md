@@ -37,21 +37,21 @@ Example:
 ```yml
 steps:
 - name: Set up build environment
-    uses: DiligentGraphics/github-action/setup-build-env@v28
+    uses: DiligentGraphics/github-action/setup-build-env@v39
     with:
       platform:           Win32     # UWP, Linux, MacOS, tvOS, iOS, Android, Web
       cmake-generator:    Ninja     # Optional
       ninja-vs-arch:      x64       # When Ninja is used for VS build
-      vulkan-sdk-version: 1.4.363.0 # Optional, see defaults below
+      vulkan-sdk-version: 1.4.370.0 # Optional, see defaults below
       java-version:       17        # Optional, see defaults below
       emsdk-version:      7.0.0     # Optional, see defaults below
 ```
 
 Default component versions are specified in the table below:
 
-|  Component      |      v28      |
+|  Component      |      v39      |
 |-----------------|---------------|
-| Vulkan SDK      | 1.4.363.0     |
+| Vulkan SDK      | 1.4.370.0     |
 | Java            | 17            |
 | Emscripten SDK  | 7.0.0         |
 
