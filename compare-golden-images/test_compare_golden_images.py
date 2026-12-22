@@ -204,6 +204,14 @@ class CompareGoldenImagesTest(unittest.TestCase):
             self.assertIn(message, result["error"])
         self.assertTrue(report["images"][-1]["passed"])
 
+    def test_incomplete_iend_fails_even_when_pixels_match(self):
+        self.manifest([entry("frame.png")])
+        write_png(self.captures / "frame.png", [(1, 2, 3)])
+        reference = self.references / "frame.png"
+        reference.write_bytes((self.captures / "frame.png").read_bytes()[:-4])
+        result, = self.run_cli(1)["images"]
+        self.assertIn("Invalid reference image", result["error"])
+
     def test_missing_manifest_does_not_hide_other_backends(self):
         for backend in ("d3d11", "d3d12"):
             path = f"frame_{backend}.png"

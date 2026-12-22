@@ -337,7 +337,41 @@ Set `NO_COLOR=1` to disable them.
 | 1 | All manifests were valid but at least one comparison failed, including missing, corrupt or differently sized images. |
 | 2 | Invalid arguments, missing or invalid manifests, or failure to produce the results file. This takes precedence over image mismatches. |
 
-Run the unit tests with `python -m unittest discover -s compare-golden-images -v`.
+### Updating golden images locally
+
+Use `update_golden_images.py` with the same dependencies and capture manifests.
+Preview the changes first, then omit `--dry-run` to apply them.
+
+```sh
+python compare-golden-images/update_golden_images.py \
+  --captures captures/GoldenImages \
+  --references DiligentTestData/GoldenImages \
+  --manifest manifest_d3d11.json \
+  --manifest manifest_d3d12.json \
+  --mode failed \
+  --dry-run
+```
+
+- List each required manifest explicitly. The updater validates every capture
+  in those manifests before changing any references. A missing or invalid
+  manifest or capture aborts the entire update.
+- `--mode failed` (default) replaces references that fail comparison.
+  `--mode all` also replaces images with RGB differences within tolerance.
+  Both modes add missing references and replace corrupt or differently sized
+  references. They leave exact RGB matches and unrelated files untouched.
+- `--report` specifies the JSON report file (default `update.json` in the
+  current directory). Keep it outside both image directories. The report
+  records the mode, dry-run flag, totals, and the action and reason for each
+  image. A dry run writes only the report.
+
+The updater stages the exact PNG bytes it validated and backs up references
+before replacing them. On a write error, it attempts to undo every change.
+If any restoration fails, it reports the affected paths and keeps the remaining
+backups in the directory printed in the error message. The updater never
+prunes old references, commits, or pushes changes.
+
+Run the comparison and update tests with
+`python -m unittest discover -s compare-golden-images -v`.
 They generate their own images and require no GPU or test data checkout.
 
 ## clean-disk-ubuntu

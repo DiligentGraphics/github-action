@@ -1,6 +1,7 @@
 """Compare PNG captures against golden images using version 1 capture manifests."""
 
 import argparse
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,9 @@ from PIL import Image, ImageChops
 RED = "\033[31m"
 GREEN = "\033[32m"
 YELLOW = "\033[33m"
+
+# IEND always has zero length and the same CRC. Pillow's verify() stops before its CRC.
+PNG_IEND = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
 
 
 def log(message, color, *, file=None):
@@ -136,13 +140,15 @@ def load_plan(captures, manifests):
 
 
 def read_png(root, name, role):
+    """Return the decoded RGB image and the exact PNG bytes that were validated."""
     try:
-        path = under(root, name)
-        # verify() checks chunk checksums. Reopen to decode the pixel data.
-        with Image.open(path, formats=["PNG"]) as image:
+        data = under(root, name).read_bytes()
+        if not data.endswith(PNG_IEND):
+            raise ValueError(f"Missing or invalid IEND chunk in {name}")
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
             image.verify()
-        with Image.open(path, formats=["PNG"]) as image:
-            return image.convert("RGB")
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            return image.convert("RGB"), data
     except FileNotFoundError as error:
         raise ValueError(f"Missing {role} image: {name}") from error
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
@@ -161,10 +167,8 @@ def write_difference(path, reference, actual, delta):
     report.save(path, format="PNG")
 
 
-def compare_image(entry, captures, references, output):
-    name = entry["path"]
-    actual = read_png(captures, name, "captured")
-    reference = read_png(references, name, "reference")
+def compare_pixels(entry, actual, reference):
+    """Return the comparison statistics and the RGB difference, if any."""
     if reference.size != actual.size:
         raise ValueError(f"Dimension mismatch: expected {reference.width}x{reference.height}, "
                          f"captured {actual.width}x{actual.height}")
@@ -175,19 +179,28 @@ def compare_image(entry, captures, references, output):
     result = {"pixelCount": pixels, "maxBadPixels": allowed, "badPixels": 0,
               "toleratedPixels": 0, "maxDifference": 0, "passed": True}
     if delta.getbbox() is None:
-        return result
+        return result, None
 
     # Count each pixel once, using the largest absolute RGB channel difference.
     red, green, blue = delta.split()
     errors = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     histogram = errors.histogram()
     bad = sum(histogram[entry["maxChannelError"] + 1:])
-    passed = bad <= allowed
-    status = "OK" if passed else "FAIL"
-    difference = f"differences/{name[:-4]}_diff_{status}_.png"
-    write_difference(under(output, difference), reference, actual, delta)
     result.update(badPixels=bad, toleratedPixels=pixels - histogram[0] - bad,
-                  maxDifference=errors.getextrema()[1], passed=passed, difference=difference)
+                  maxDifference=errors.getextrema()[1], passed=bad <= allowed)
+    return result, delta
+
+
+def compare_image(entry, captures, references, output):
+    name = entry["path"]
+    actual, _ = read_png(captures, name, "captured")
+    reference, _ = read_png(references, name, "reference")
+    result, delta = compare_pixels(entry, actual, reference)
+    if delta is not None:
+        status = "OK" if result["passed"] else "FAIL"
+        difference = f"differences/{name[:-4]}_diff_{status}_.png"
+        write_difference(under(output, difference), reference, actual, delta)
+        result["difference"] = difference
     return result
 
 
