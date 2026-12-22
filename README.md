@@ -232,6 +232,64 @@ Example:
 ```
 
 
+## Golden image comparison
+
+The standalone Python utility in `compare-golden-images` compares rendered PNGs
+with references. It needs Python 3.10 or newer and Pillow. Run these commands
+from the root of this repository.
+
+```sh
+python -m pip install -r compare-golden-images/requirements.txt
+python compare-golden-images/compare_golden_images.py \
+  --captures captures/GoldenImages \
+  --references DiligentTestData/GoldenImages \
+  --output comparison \
+  --manifest manifest_d3d11.json \
+  --manifest manifest_d3d12.json
+```
+
+In CI, pass one `--manifest` per expected capture manifest. Each named file
+must exist under `--captures`. Omitting the option selects all
+`manifest_*.json` files directly in that directory. Discovery cannot detect
+a missing backend when other manifests are present.
+
+Each version 1 manifest lists one or more images. Paths are relative to both
+input directories, use forward slashes, and must be unique across the selected
+manifests even on case-insensitive file systems.
+
+```json
+{
+  "version": 1,
+  "images": [
+    {
+      "path": "PostEffects/Bloom/Bloom_d3d11.png",
+      "maxChannelError": 2,
+      "maxBadPixelRatio": 0.0001
+    }
+  ]
+}
+```
+
+A pixel counts as bad once if any RGB channel differs by more than
+`maxChannelError` (0–255). Alpha is ignored. The allowed bad pixel count is
+the image pixel count multiplied by `maxBadPixelRatio` (0–1), rounded down.
+As in Core, the ratio is stored in single precision before multiplication
+in double precision.
+
+Use a fresh output directory separate from both inputs. `results.json`
+contains per-image results and totals. For each nonidentical image of matching
+dimensions, `differences/<path>` shows the reference and capture above the
+absolute RGB difference and its 16x amplification, including tolerated changes.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | All selected images passed. |
+| 1 | At least one comparison failed, including missing, corrupt or differently sized images. |
+| 2 | Invalid arguments, missing or invalid manifests, or failure to produce the results file. |
+
+Run the unit tests with `python -m unittest discover -s compare-golden-images -v`.
+They generate their own images and require no GPU or test data checkout.
+
 ## clean-disk-ubuntu
 
 Removes unneeded packages and tools to free disk space.

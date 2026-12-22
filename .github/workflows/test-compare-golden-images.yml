@@ -1,0 +1,31 @@
+name: Test golden image comparison
+
+on:
+  push:
+    paths:
+      - 'compare-golden-images/**'
+      - '.github/workflows/test-compare-golden-images.yml'
+  pull_request:
+    paths:
+      - 'compare-golden-images/**'
+      - '.github/workflows/test-compare-golden-images.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: compare-golden-images
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Test golden image comparison
+        run: python -m unittest -v

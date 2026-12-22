@@ -1,0 +1,176 @@
+"""Compare PNG captures against golden images using version 1 capture manifests."""
+
+import argparse
+import json
+from pathlib import Path
+import struct
+import sys
+
+from PIL import Image, ImageChops
+
+
+def check_path(name, suffix):
+    """Manifests use relative, slash-separated paths on every platform."""
+    if (not isinstance(name, str) or not name.lower().endswith(suffix)
+            or any(c in name for c in ("\\", ":", "\0"))
+            or any(part in ("", ".", "..") for part in name.split("/"))):
+        raise ValueError(f"Invalid relative {suffix} path: {name!r}")
+
+
+def under(root, name):
+    path = root / name
+    if not path.resolve().is_relative_to(root):
+        raise ValueError(f"Path escapes {root}: {name}")
+    return path
+
+
+def load_plan(captures, manifests):
+    if not manifests:
+        manifests = sorted(path.name for path in captures.glob("manifest_*.json"))
+    if not manifests:
+        raise ValueError(f"No capture manifests found in {captures}")
+
+    plan = []
+    seen = set()
+    for name in manifests:
+        check_path(name, ".json")
+        try:
+            manifest = json.loads(under(captures, name).read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise ValueError(f"{name}: {error}") from error
+        if (not isinstance(manifest, dict) or type(manifest.get("version")) is not int
+                or manifest["version"] != 1):
+            raise ValueError(f"{name}: expected a version 1 manifest")
+        images = manifest.get("images")
+        if not isinstance(images, list) or not images:
+            raise ValueError(f"{name}: expected a nonempty images array")
+
+        for index, image in enumerate(images):
+            where = f"{name}: images[{index}]"
+            if not isinstance(image, dict):
+                raise ValueError(f"{where}: expected an object")
+            path = image.get("path")
+            check_path(path, ".png")
+            if path.casefold() in seen:
+                raise ValueError(f"{where}: duplicate capture path {path}")
+            seen.add(path.casefold())
+
+            threshold = image.get("maxChannelError")
+            ratio = image.get("maxBadPixelRatio")
+            if type(threshold) is not int or not 0 <= threshold <= 255:
+                raise ValueError(f"{where}: maxChannelError must be an integer in [0, 255]")
+            if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
+                raise ValueError(f"{where}: maxBadPixelRatio must be a number in [0, 1]")
+
+            # Core stores the ratio as a float, then multiplies in double precision.
+            ratio = struct.unpack("f", struct.pack("f", ratio))[0]
+            plan.append({"manifest": name, "path": path, "maxChannelError": threshold,
+                         "maxBadPixelRatio": ratio})
+    return plan
+
+
+def read_png(root, name, role):
+    try:
+        path = under(root, name)
+        # verify() checks chunk checksums. Reopen to decode the pixel data.
+        with Image.open(path, formats=["PNG"]) as image:
+            image.verify()
+        with Image.open(path, formats=["PNG"]) as image:
+            return image.convert("RGB")
+    except FileNotFoundError as error:
+        raise ValueError(f"Missing {role} image: {name}") from error
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        raise ValueError(f"Invalid {role} image: {error}") from error
+
+
+def write_difference(path, reference, actual, delta):
+    """Match Core's four-panel report, including differences within tolerance."""
+    width, height = reference.size
+    report = Image.new("RGB", (2 * width, 2 * height))
+    report.paste(reference, (0, 0))
+    report.paste(actual, (width, 0))
+    report.paste(delta, (0, height))
+    report.paste(delta.point(lambda value: min(value * 16, 255)), (width, height))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    report.save(path, format="PNG")
+
+
+def compare_image(entry, captures, references, output):
+    name = entry["path"]
+    actual = read_png(captures, name, "captured")
+    reference = read_png(references, name, "reference")
+    if reference.size != actual.size:
+        raise ValueError(f"Dimension mismatch: expected {reference.width}x{reference.height}, "
+                         f"captured {actual.width}x{actual.height}")
+
+    pixels = actual.width * actual.height
+    allowed = int(pixels * entry["maxBadPixelRatio"])
+    delta = ImageChops.difference(reference, actual)
+    result = {"pixelCount": pixels, "maxBadPixels": allowed, "badPixels": 0,
+              "toleratedPixels": 0, "maxDifference": 0, "passed": True}
+    if delta.getbbox() is None:
+        return result
+
+    # Count each pixel once, using the largest absolute RGB channel difference.
+    red, green, blue = delta.split()
+    errors = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    histogram = errors.histogram()
+    bad = sum(histogram[entry["maxChannelError"] + 1:])
+    difference = f"differences/{name}"
+    write_difference(under(output, difference), reference, actual, delta)
+    result.update(badPixels=bad, toleratedPixels=pixels - histogram[0] - bad,
+                  maxDifference=errors.getextrema()[1], passed=bad <= allowed, difference=difference)
+    return result
+
+
+def compare(captures, references, output, manifests):
+    for directory in (captures, references):
+        if not directory.is_dir():
+            raise ValueError(f"Missing input directory: {directory}")
+        if output.is_relative_to(directory) or directory.is_relative_to(output):
+            raise ValueError(f"Output directory overlaps input directory: {directory}")
+    if captures == references:
+        raise ValueError("Capture and reference directories must be different")
+
+    plan = load_plan(captures, manifests)
+    output.mkdir(parents=True, exist_ok=True)
+    results = []
+    for entry in plan:
+        try:
+            result = compare_image(entry, captures, references, output)
+        except (OSError, ValueError) as error:
+            result = {"passed": False, "error": str(error)}
+        results.append({**entry, **result})
+        if "error" in result:
+            print(f"FAIL {entry['path']}: {result['error']}")
+        elif "difference" in result:
+            status = "PASS" if result["passed"] else "FAIL"
+            print(f"{status} {entry['path']}: {result['badPixels']}/{result['pixelCount']} bad pixels "
+                  f"({result['maxBadPixels']} allowed), max difference {result['maxDifference']}")
+
+    passed = sum(image["passed"] for image in results)
+    failed = len(results) - passed
+    summary = {"total": len(results), "passed": passed, "failed": failed}
+    report = {"version": 1, "summary": summary, "images": results}
+    under(output, "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"Compared {len(results)} images: {passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--captures", type=Path, required=True, help="Directory containing manifests and captured PNGs")
+    parser.add_argument("--references", type=Path, required=True, help="Directory containing the reference PNGs")
+    parser.add_argument("--output", type=Path, required=True, help="Directory for results.json and difference PNGs")
+    parser.add_argument("--manifest", action="append",
+                        help="Required manifest relative to --captures. Repeat for multiple manifests. "
+                             "Defaults to all manifest_*.json files in --captures.")
+    args = parser.parse_args(argv)
+    try:
+        return compare(args.captures.resolve(), args.references.resolve(), args.output.resolve(), args.manifest)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
