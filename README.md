@@ -323,7 +323,13 @@ tolerance, the comparator writes a PNG under `differences/` and records its
 path in `difference`. The filename ends in `_diff_OK_.png` if the comparison
 passes or `_diff_FAIL_.png` if it fails. The four panels show the reference,
 capture, absolute RGB difference, and 16x amplification. Exact RGB matches
-appear only in the report.
+have no difference PNG.
+
+The log marks exact RGB matches with `[PASS]`, accepted differences with
+yellow `[DIFF]`, and failures with red `[FAIL]`. The summary is green on
+success and red on failure. Failed image and manifest paths are repeated
+at the end. Colors are enabled in GitHub Actions and interactive terminals.
+Set `NO_COLOR=1` to disable them.
 
 | Exit code | Meaning |
 | --- | --- |

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -47,7 +48,10 @@ class CompareGoldenImagesTest(unittest.TestCase):
                 self.assertEqual(error.exception.code, expected)
                 self.assertFalse((self.output / "results.json").exists())
                 return stderr.getvalue()
-            self.assertEqual(main(command), expected, stdout.getvalue() + stderr.getvalue())
+            status = main(command)
+            self.stdout = stdout.getvalue()
+            self.stderr = stderr.getvalue()
+            self.assertEqual(status, expected, self.stdout + self.stderr)
         return json.loads((self.output / "results.json").read_text(encoding="utf-8"))
 
     def manifest_error(self, *args):
@@ -55,6 +59,53 @@ class CompareGoldenImagesTest(unittest.TestCase):
         self.assertEqual(report["images"], [])
         error, = report["manifestErrors"]
         return error
+
+    @patch.dict("os.environ", GITHUB_ACTIONS="true", NO_COLOR="")
+    def test_log_highlights_differences_and_recaps_only_failures(self):
+        self.manifest([entry("match.png"), entry("near.png", 1), entry("bad.png"), entry("missing.png")])
+        for name, red in (("match.png", 0), ("near.png", 1), ("bad.png", 2)):
+            write_png(self.references / name, [(0, 0, 0)])
+            write_png(self.captures / name, [(red, 0, 0)])
+
+        self.run_cli(1)
+        self.assertTrue(self.stdout.startswith("[PASS] match.png\n"))
+        self.assertIn("\033[33m[DIFF] near.png\033[0m", self.stdout)
+        self.assertIn("1 differing pixel, max error 1", self.stdout)
+        self.assertIn("1 bad pixel (0 allowed), max error 2", self.stdout)
+        self.assertIn("Missing captured image", self.stdout)
+        details, recap = self.stdout.split("Failed images:")
+        self.assertIn("\033[31mCompared 4 images\033[0m", details)
+        self.assertIn("1 identical", details)
+        self.assertIn("1 within tolerance", details)
+        self.assertIn("2 failed", details)
+        for name in ("bad.png", "missing.png"):
+            line = f"\033[31m[FAIL] {name}\033[0m"
+            self.assertIn(line, details)
+            self.assertIn(line, recap)
+        self.assertNotIn("match.png", recap)
+        self.assertNotIn("near.png", recap)
+
+    @patch.dict("os.environ", GITHUB_ACTIONS="true", NO_COLOR="")
+    def test_log_summary_color_and_plain_output(self):
+        self.manifest([entry(ratio=0.5)])
+        write_png(self.references / "scene/frame.png", [(0, 0, 0), (0, 0, 0)])
+        write_png(self.captures / "scene/frame.png", [(1, 0, 0), (0, 0, 0)])
+        self.run_cli(0)
+        self.assertIn("\033[32mCompared 1 image\033[0m", self.stdout)
+        self.assertIn("1 differing pixel (1 bad, 1 allowed)", self.stdout)
+        self.assertNotIn("Failed images", self.stdout)
+        for settings in ({"NO_COLOR": "1"}, {"GITHUB_ACTIONS": "false"}):
+            with self.subTest(settings=settings), patch.dict("os.environ", settings):
+                self.run_cli(0)
+                self.assertIn("[DIFF] scene/frame.png", self.stdout)
+                self.assertNotIn("\033", self.stdout)
+
+        self.run_cli(2, "--manifest", "manifest_vk.json", "--manifest", "missing.json")
+        self.assertIn("\033[31m[FAIL] missing.json", self.stderr)
+        self.assertIn("\033[31mCompared 1 image\033[0m", self.stdout)
+        self.assertIn("Failed manifests:", self.stdout)
+        self.assertIn("[FAIL] missing.json", self.stdout)
+        self.assertNotIn("Failed images", self.stdout)
 
     def test_matching_rgb_and_ignored_alpha(self):
         self.manifest([entry()])

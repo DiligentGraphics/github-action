@@ -2,11 +2,69 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import struct
 import sys
 
 from PIL import Image, ImageChops
+
+
+RED = "\033[31m"
+GREEN = "\033[32m"
+YELLOW = "\033[33m"
+
+
+def log(message, color, *, file=None):
+    stream = file or sys.stdout
+    if not os.getenv("NO_COLOR") and (os.getenv("GITHUB_ACTIONS") == "true" or stream.isatty()):
+        message = f"{color}{message}\033[0m"
+    print(message, file=stream)
+
+
+def log_image(image):
+    if image.get("maxDifference") == 0:
+        print(f"[PASS] {image['path']}")
+        return
+
+    status, color = ("DIFF", YELLOW) if image["passed"] else ("FAIL", RED)
+    log(f"[{status}] {image['path']}", color)
+    if "error" in image:
+        log(f"       {image['error']}", color)
+        return
+
+    bad = image["badPixels"]
+    allowed = image["maxBadPixels"]
+    if image["passed"]:
+        count = image["toleratedPixels"] + bad
+        detail = f"{count} differing pixel{'s' if count != 1 else ''}"
+        if bad:
+            detail += f" ({bad} bad, {allowed} allowed)"
+    else:
+        detail = f"{bad} bad pixel{'s' if bad != 1 else ''} ({allowed} allowed)"
+    log(f"       {detail}, max error {image['maxDifference']}", color)
+
+
+def log_summary(summary, images, manifest_errors):
+    color = RED if summary["failed"] or manifest_errors else GREEN
+    total = summary["total"]
+    identical = sum(image.get("maxDifference") == 0 for image in images)
+    print()
+    log(f"Compared {total} image{'s' if total != 1 else ''}", color)
+    log(f"  {identical:4} identical", color)
+    log(f"  {summary['passed'] - identical:4} within tolerance", color)
+    log(f"  {summary['failed']:4} failed", color)
+    if summary["failed"]:
+        print()
+        log("Failed images:", RED)
+        for image in images:
+            if not image["passed"]:
+                log(f"[FAIL] {image['path']}", RED)
+    if manifest_errors:
+        print()
+        log("Failed manifests:", RED)
+        for error in manifest_errors:
+            log(f"[FAIL] {error['manifest']}", RED)
 
 
 def check_path(name, suffix):
@@ -73,7 +131,7 @@ def load_plan(captures, manifests):
             plan.update(load_manifest(captures, name, plan))
         except (OSError, ValueError, RecursionError) as error:
             errors.append({"manifest": name, "error": str(error)})
-            print(f"FAIL {name}: {error}", file=sys.stderr)
+            log(f"[FAIL] {name}: {error}", RED, file=sys.stderr)
     return plan.values(), errors
 
 
@@ -150,13 +208,9 @@ def compare(captures, references, output, manifests):
             result = compare_image(entry, captures, references, output)
         except (OSError, ValueError) as error:
             result = {"passed": False, "error": str(error)}
-        results.append({**entry, **result})
-        if "error" in result:
-            print(f"FAIL {entry['path']}: {result['error']}")
-        elif "difference" in result:
-            status = "PASS" if result["passed"] else "FAIL"
-            print(f"{status} {entry['path']}: {result['badPixels']}/{result['pixelCount']} bad pixels "
-                  f"({result['maxBadPixels']} allowed), max difference {result['maxDifference']}")
+        image = {**entry, **result}
+        results.append(image)
+        log_image(image)
 
     passed = sum(image["passed"] for image in results)
     failed = len(results) - passed
@@ -165,7 +219,7 @@ def compare(captures, references, output, manifests):
     if manifest_errors:
         report["manifestErrors"] = manifest_errors
     under(output, "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"Compared {len(results)} images: {passed} passed, {failed} failed")
+    log_summary(summary, results, manifest_errors)
     if manifest_errors:
         return 2
     return 1 if failed else 0
