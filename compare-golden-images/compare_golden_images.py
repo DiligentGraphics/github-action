@@ -24,49 +24,57 @@ def under(root, name):
     return path
 
 
+def load_manifest(captures, name, seen):
+    check_path(name, ".json")
+    manifest = json.loads(under(captures, name).read_text(encoding="utf-8"))
+    if (not isinstance(manifest, dict) or type(manifest.get("version")) is not int
+            or manifest["version"] != 1):
+        raise ValueError("expected a version 1 manifest")
+    images = manifest.get("images")
+    if not isinstance(images, list) or not images:
+        raise ValueError("expected a nonempty images array")
+
+    entries = {}
+    for index, image in enumerate(images):
+        where = f"images[{index}]"
+        if not isinstance(image, dict):
+            raise ValueError(f"{where}: expected an object")
+        path = image.get("path")
+        check_path(path, ".png")
+        key = path.casefold()
+        if key in seen or key in entries:
+            raise ValueError(f"{where}: duplicate capture path {path}")
+
+        threshold = image.get("maxChannelError")
+        ratio = image.get("maxBadPixelRatio")
+        if type(threshold) is not int or not 0 <= threshold <= 255:
+            raise ValueError(f"{where}: maxChannelError must be an integer in [0, 255]")
+        if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
+            raise ValueError(f"{where}: maxBadPixelRatio must be a number in [0, 1]")
+
+        # Core stores the ratio as a float, then multiplies in double precision.
+        ratio = struct.unpack("f", struct.pack("f", ratio))[0]
+        entries[key] = {"manifest": name, "path": path, "maxChannelError": threshold,
+                        "maxBadPixelRatio": ratio}
+    return entries
+
+
 def load_plan(captures, manifests):
     if not manifests:
         manifests = sorted(path.name for path in captures.glob("manifest_*.json"))
     if not manifests:
         raise ValueError(f"No capture manifests found in {captures}")
 
-    plan = []
-    seen = set()
+    plan = {}
+    errors = []
     for name in manifests:
-        check_path(name, ".json")
         try:
-            manifest = json.loads(under(captures, name).read_text(encoding="utf-8"))
-        except ValueError as error:
-            raise ValueError(f"{name}: {error}") from error
-        if (not isinstance(manifest, dict) or type(manifest.get("version")) is not int
-                or manifest["version"] != 1):
-            raise ValueError(f"{name}: expected a version 1 manifest")
-        images = manifest.get("images")
-        if not isinstance(images, list) or not images:
-            raise ValueError(f"{name}: expected a nonempty images array")
-
-        for index, image in enumerate(images):
-            where = f"{name}: images[{index}]"
-            if not isinstance(image, dict):
-                raise ValueError(f"{where}: expected an object")
-            path = image.get("path")
-            check_path(path, ".png")
-            if path.casefold() in seen:
-                raise ValueError(f"{where}: duplicate capture path {path}")
-            seen.add(path.casefold())
-
-            threshold = image.get("maxChannelError")
-            ratio = image.get("maxBadPixelRatio")
-            if type(threshold) is not int or not 0 <= threshold <= 255:
-                raise ValueError(f"{where}: maxChannelError must be an integer in [0, 255]")
-            if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
-                raise ValueError(f"{where}: maxBadPixelRatio must be a number in [0, 1]")
-
-            # Core stores the ratio as a float, then multiplies in double precision.
-            ratio = struct.unpack("f", struct.pack("f", ratio))[0]
-            plan.append({"manifest": name, "path": path, "maxChannelError": threshold,
-                         "maxBadPixelRatio": ratio})
-    return plan
+            # An invalid manifest must not reserve paths used by a later backend.
+            plan.update(load_manifest(captures, name, plan))
+        except (OSError, ValueError, RecursionError) as error:
+            errors.append({"manifest": name, "error": str(error)})
+            print(f"FAIL {name}: {error}", file=sys.stderr)
+    return plan.values(), errors
 
 
 def read_png(root, name, role):
@@ -132,7 +140,7 @@ def compare(captures, references, output, manifests):
     if captures == references:
         raise ValueError("Capture and reference directories must be different")
 
-    plan = load_plan(captures, manifests)
+    plan, manifest_errors = load_plan(captures, manifests)
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for entry in plan:
@@ -152,8 +160,12 @@ def compare(captures, references, output, manifests):
     failed = len(results) - passed
     summary = {"total": len(results), "passed": passed, "failed": failed}
     report = {"version": 1, "summary": summary, "images": results}
+    if manifest_errors:
+        report["manifestErrors"] = manifest_errors
     under(output, "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Compared {len(results)} images: {passed} passed, {failed} failed")
+    if manifest_errors:
+        return 2
     return 1 if failed else 0
 
 

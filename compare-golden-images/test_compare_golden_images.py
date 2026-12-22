@@ -37,18 +37,24 @@ class CompareGoldenImagesTest(unittest.TestCase):
     def manifest(self, images, name="manifest_vk.json"):
         (self.captures / name).write_text(json.dumps({"version": 1, "images": images}), encoding="utf-8")
 
-    def run_cli(self, expected, *args):
+    def run_cli(self, expected, *args, expect_report=True):
         command = ["--captures", str(self.captures), "--references", str(self.references),
                    "--output", str(self.output), *args]
         with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
-            if expected == 2:
+            if not expect_report:
                 with self.assertRaises(SystemExit) as error:
                     main(command)
                 self.assertEqual(error.exception.code, expected)
                 self.assertFalse((self.output / "results.json").exists())
                 return stderr.getvalue()
-            self.assertEqual(main(command), expected, stdout.getvalue())
+            self.assertEqual(main(command), expected, stdout.getvalue() + stderr.getvalue())
         return json.loads((self.output / "results.json").read_text(encoding="utf-8"))
+
+    def manifest_error(self, *args):
+        report = self.run_cli(2, *args)
+        self.assertEqual(report["images"], [])
+        error, = report["manifestErrors"]
+        return error
 
     def test_matching_rgb_and_ignored_alpha(self):
         self.manifest([entry()])
@@ -130,17 +136,46 @@ class CompareGoldenImagesTest(unittest.TestCase):
             self.assertIn(message, result["error"])
         self.assertTrue(report["images"][-1]["passed"])
 
-    def test_missing_manifest(self):
-        self.assertIn("No capture manifests", self.run_cli(2))
-        self.manifest([entry()])
-        error = self.run_cli(2, "--manifest", "manifest_vk.json", "--manifest", "manifest_gl.json")
-        self.assertIn("manifest_gl.json", error)
+    def test_missing_manifest_does_not_hide_other_backends(self):
+        for backend in ("d3d11", "d3d12"):
+            path = f"frame_{backend}.png"
+            self.manifest([entry(path)], f"manifest_{backend}.json")
+            write_png(self.references / path, [(0, 0, 0)])
+            write_png(self.captures / path, [(1 if backend == "d3d12" else 0, 0, 0)])
+
+        report = self.run_cli(2, "--manifest", "manifest_d3d11.json", "--manifest", "manifest_wgpu.json",
+                              "--manifest", "manifest_d3d12.json")
+        self.assertEqual(report["summary"], {"total": 2, "passed": 1, "failed": 1})
+        error, = report["manifestErrors"]
+        self.assertEqual(error["manifest"], "manifest_wgpu.json")
+        self.assertTrue(error["error"])
+        passed, failed = report["images"]
+        self.assertTrue(passed["passed"])
+        self.assertEqual(failed["path"], "frame_d3d12.png")
+        self.assertTrue((self.output / failed["difference"]).is_file())
+
+    def test_rejected_manifests_do_not_reserve_paths(self):
+        (self.captures / "manifest_a.json").write_text("{", encoding="utf-8")
+        self.manifest([entry("FRAME.png"), entry(threshold=-1)], "manifest_b.json")
+        self.manifest([entry("frame.png")], "manifest_c.json")
+        for directory in (self.captures, self.references):
+            write_png(directory / "frame.png", [(1, 2, 3)])
+
+        report = self.run_cli(2)
+        self.assertEqual(report["summary"], {"total": 1, "passed": 1, "failed": 0})
+        self.assertEqual(report["images"][0]["manifest"], "manifest_c.json")
+        self.assertEqual([e["manifest"] for e in report["manifestErrors"]], ["manifest_a.json", "manifest_b.json"])
+
+    def test_no_manifests(self):
+        self.assertIn("No capture manifests", self.run_cli(2, expect_report=False))
+        error = self.manifest_error("--manifest", "manifest_missing.json")
+        self.assertEqual(error["manifest"], "manifest_missing.json")
 
     def test_overlapping_directories(self):
         self.manifest([entry()])
-        self.assertIn("different", self.run_cli(2, "--references", str(self.captures)))
-        self.assertIn("overlaps", self.run_cli(2, "--output", str(self.captures / "out")))
-        self.assertIn("overlaps", self.run_cli(2, "--output", str(self.root)))
+        self.assertIn("different", self.run_cli(2, "--references", str(self.captures), expect_report=False))
+        self.assertIn("overlaps", self.run_cli(2, "--output", str(self.captures / "out"), expect_report=False))
+        self.assertIn("overlaps", self.run_cli(2, "--output", str(self.root), expect_report=False))
 
     def test_invalid_manifests(self):
         path = self.captures / "manifest_vk.json"
@@ -148,7 +183,7 @@ class CompareGoldenImagesTest(unittest.TestCase):
                      '{"version": 1, "images": {}}', '{"version": true, "images": [{}]}'):
             with self.subTest(data=data):
                 path.write_text(data, encoding="utf-8")
-                self.assertIn(path.name, self.run_cli(2))
+                self.assertEqual(self.manifest_error()["manifest"], path.name)
 
     def test_invalid_entries(self):
         for image in (None, {}, {"path": "a.png"}, entry(threshold=-1), entry(threshold=256),
@@ -156,21 +191,26 @@ class CompareGoldenImagesTest(unittest.TestCase):
                       entry(ratio=float("nan")), entry(ratio="0.1"), entry(ratio=False)):
             with self.subTest(image=image):
                 self.manifest([image])
-                self.run_cli(2)
+                self.manifest_error()
 
     def test_duplicate_paths_within_and_across_manifests(self):
         self.manifest([entry(), entry()])
-        self.assertIn("duplicate", self.run_cli(2))
+        self.assertIn("duplicate", self.manifest_error()["error"])
         self.manifest([entry()])
         self.manifest([entry("Scene/FRAME.png")], "manifest_other.json")
-        self.assertIn("duplicate", self.run_cli(2))
+        report = self.run_cli(2, "--manifest", "manifest_vk.json", "--manifest", "manifest_other.json")
+        error, = report["manifestErrors"]
+        self.assertEqual(error["manifest"], "manifest_other.json")
+        self.assertIn("duplicate", error["error"])
+        image, = report["images"]
+        self.assertEqual(image["manifest"], "manifest_vk.json")
 
     def test_invalid_paths(self):
         for path in ("../a.png", "/a.png", "a/../b.png", "C:/a.png", r"a\b.png", "a.jpg", "a//b.png"):
             with self.subTest(path=path):
                 self.manifest([entry(path)])
-                self.assertIn("Invalid relative", self.run_cli(2))
-        self.assertIn("Invalid relative", self.run_cli(2, "--manifest", "../manifest.json"))
+                self.assertIn("Invalid relative", self.manifest_error()["error"])
+        self.assertIn("Invalid relative", self.manifest_error("--manifest", "../manifest.json")["error"])
 
 
 if __name__ == "__main__":

@@ -262,10 +262,12 @@ separate directories before running the action.
 ```
 
 List every expected manifest in `manifests`, one per line, relative to
-`captures-path`. A missing manifest fails the action. The action installs
-Python and Pillow and writes results to `output-dir` (default
-`GoldenImageResults`). Set `artifact-name` to upload the results even when
-images fail comparison. Use a unique artifact name for each matrix job.
+`captures-path`. A missing or invalid manifest fails the action, but the
+comparator still processes all valid manifests. The action installs Python
+and Pillow and writes results to `output-dir` (default `GoldenImageResults`).
+Set `artifact-name` to upload the report and difference images even when
+manifest validation or image comparison fails. Use a unique artifact name
+for each matrix job.
 
 ### Standalone utility
 
@@ -312,15 +314,17 @@ As in Core, the ratio is stored in single precision before multiplication
 in double precision.
 
 Use a fresh output directory separate from both inputs. `results.json`
-contains per-image results and totals. For each nonidentical image of matching
-dimensions, `differences/<path>` shows the reference and capture above the
-absolute RGB difference and its 16x amplification, including tolerated changes.
+contains per-image results and totals. If a manifest is missing or invalid,
+the report lists its name and error in `manifestErrors` and excludes all of
+its images from the totals. For each nonidentical image of matching dimensions,
+`differences/<path>` shows the reference and capture above the absolute RGB
+difference and its 16x amplification, including tolerated changes.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | All selected images passed. |
-| 1 | At least one comparison failed, including missing, corrupt or differently sized images. |
-| 2 | Invalid arguments, missing or invalid manifests, or failure to produce the results file. |
+| 0 | All manifests were valid and all selected images passed. |
+| 1 | All manifests were valid but at least one comparison failed, including missing, corrupt or differently sized images. |
+| 2 | Invalid arguments, missing or invalid manifests, or failure to produce the results file. This takes precedence over image mismatches. |
 
 Run the unit tests with `python -m unittest discover -s compare-golden-images -v`.
 They generate their own images and require no GPU or test data checkout.

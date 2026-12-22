@@ -109,3 +109,37 @@ jobs:
           with Image.open(image["difference"]) as diff:
               assert diff.size == (4, 2)
               assert diff.getpixel((2, 1)) == (32, 0, 0)  # 16x amplified difference
+
+      - name: Compare with one missing backend manifest
+        id: partial
+        continue-on-error: true
+        uses: ./compare-golden-images
+        with:
+          captures-path: captures
+          references-path: references
+          manifests: |
+            a.json
+            missing.json
+            mismatch.json
+          output-dir: partial-results
+          artifact-name: golden-image-partial-${{ github.run_attempt }}
+
+      - name: Download partial comparison diagnostics
+        uses: actions/download-artifact@v8
+        with:
+          name: golden-image-partial-${{ github.run_attempt }}
+          path: downloaded-partial-results
+
+      - name: Verify the action failed and reported both available backends
+        working-directory: downloaded-partial-results
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+
+          assert "${{ steps.partial.outcome }}" == "failure"
+          report = json.loads(Path("results.json").read_text())
+          assert report["summary"] == {"total": 2, "passed": 1, "failed": 1}
+          error, = report["manifestErrors"]
+          assert error["manifest"] == "missing.json"
+          assert Path("differences/frame_mismatch.png").is_file()
