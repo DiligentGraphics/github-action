@@ -14,10 +14,10 @@ inputs:
     description: Path to Radient render-test assets and golden images
     required: true
 
-  update-golden-images:
-    description: Whether to overwrite golden images after comparison
+  golden-image-mode:
+    description: Golden image mode (compare, update, or compare_update)
     required: false
-    default: "false"
+    default: compare
 
   max-channel-error:
     description: Maximum ignored per-channel difference
@@ -44,9 +44,9 @@ runs:
         INPUT_MODE:                ${{inputs.mode}}
         INPUT_MODELS_PATH:         ${{inputs.models-path}}
         INPUT_ASSETS_PATH:         ${{inputs.assets-path}}
-        INPUT_UPDATE_GOLDEN_IMAGES: ${{inputs.update-golden-images}}
-        INPUT_MAX_CHANNEL_ERROR:    ${{inputs.max-channel-error}}
-        INPUT_MAX_BAD_PIXEL_RATIO:  ${{inputs.max-bad-pixel-ratio}}
+        INPUT_GOLDEN_IMAGE_MODE:   ${{inputs.golden-image-mode}}
+        INPUT_MAX_CHANNEL_ERROR:   ${{inputs.max-channel-error}}
+        INPUT_MAX_BAD_PIXEL_RATIO: ${{inputs.max-bad-pixel-ratio}}
         INPUT_ARGS:                ${{inputs.args}}
       shell: bash
       run: |

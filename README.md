@@ -217,22 +217,57 @@ Example:
 
 ## run-radient-render-tests
 
-Runs Radient reference-image rendering tests.
+Runs the native Radient render tests. Both native and browser render actions
+support the same `golden-image-mode` values.
 
-Example:
+| Mode | Behavior |
+| --- | --- |
+| `compare` (default) | Compare captures with existing references. |
+| `update` | Write captures without reading or comparing references. |
+| `compare_update` | Compare and replace references. Missing or mismatched references still fail the run. |
+
+Use `compare_update` to migrate from `update-golden-images: true`. For a
+separate comparison job, use `update` as shown below.
 
 ```yml
 - name: Radient Render Tests D3D11
   uses: DiligentGraphics/github-action/run-radient-render-tests@master
   with:
-    mode:                 d3d11_sw
-    models-path:          ${{github.workspace}}/glTF-Sample-Assets
-    assets-path:          ${{github.workspace}}/RadientTestData
-    update-golden-images: true
+    mode: d3d11_sw
+    models-path: ${{github.workspace}}/glTF-Sample-Assets
+    assets-path: ${{github.workspace}}/RadientTestData
+    golden-image-mode: update
 ```
 
+In `update` mode, start with an empty `<assets-path>/GoldenImages` directory
+in a disposable checkout. Keep it between backends. The calling workflow
+uploads this directory with its relative paths and manifests intact.
 
-## Golden image comparison
+## compare-golden-images
+
+Compares captures from any suite that writes version 1 manifests. The calling
+workflow downloads the captures and checks out the desired references into
+separate directories before running the action.
+
+```yml
+- name: Compare golden images
+  uses: DiligentGraphics/github-action/compare-golden-images@master
+  with:
+    captures-path: captures/GoldenImages
+    references-path: DiligentTestData/GoldenImages
+    manifests: |
+      manifest_d3d11.json
+      manifest_d3d12.json
+    artifact-name: WindowsGoldenImageResults
+```
+
+List every expected manifest in `manifests`, one per line, relative to
+`captures-path`. A missing manifest fails the action. The action installs
+Python and Pillow and writes results to `output-dir` (default
+`GoldenImageResults`). Set `artifact-name` to upload the results even when
+images fail comparison. Use a unique artifact name for each matrix job.
+
+### Standalone utility
 
 The standalone Python utility in `compare-golden-images` compares rendered PNGs
 with references. It needs Python 3.10 or newer and Pillow. Run these commands
@@ -443,15 +478,17 @@ this action only compares images.
 Runs the already-built Radient browser binding suites and golden-image tests
 through CTest in headless Chrome/SwiftShader on Linux. The test list, render
 manifest, timeouts, and image-comparison tolerances remain in DiligentFX.
-The action uploads the verbose CTest log, JUnit XML, render reports, and images,
-including after a test failure. It does not build tests or download assets.
+The action uploads the verbose CTest log, JUnit XML, and render reports,
+including after a test failure. In comparison modes it also uploads rendered
+images and differences.
 
 ```yml
 - name: Test Radient in Chrome
-  uses: DiligentGraphics/github-action/run-radient-render-browser-tests@v34
+  uses: DiligentGraphics/github-action/run-radient-render-browser-tests@master
   with:
     models-path: ${{github.workspace}}/glTF-Sample-Assets
     assets-path: ${{github.workspace}}/DiligentTestData
+    golden-image-mode: update
     artifact-name: RadientBrowserTests-${{matrix.build_type}}
 ```
 
@@ -459,8 +496,10 @@ including after a test failure. It does not build tests or download assets.
 to `DILIGENT_BUILD_TYPE`. Optional inputs are `browser` (executable), `filter`
 (CTest test-name regular expression within the `Browser` label), and
 `output-dir` (default `BrowserRenderResults`). Relative paths are resolved from
-the workflow workspace. The assets checkout must contain the Chrome reference
-images used by the module's render tests.
+the workflow workspace. The [golden image modes](#run-radient-render-tests)
+match the native action. In `update` mode the calling workflow separately
+uploads `<assets-path>/GoldenImages`, which contains `manifest_chrome_wgpu.json`
+and the captures under `Chrome/GLTF`.
 
 Core, Tools, and Radient CPU/GPU actions use `common/run_browser_tests.sh` to select Python and
 software rendering flags for the host platform. Their shared Core harness discovers

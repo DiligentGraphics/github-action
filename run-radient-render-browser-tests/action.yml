@@ -14,6 +14,9 @@ inputs:
   assets-path:
     description: Path to Radient test assets and golden images
     required: true
+  golden-image-mode:
+    description: Golden image mode (compare, update, or compare_update)
+    default: compare
   browser:
     description: Chrome/Chromium executable (discovered from PATH by default)
     required: false
@@ -21,7 +24,7 @@ inputs:
     description: Optional CTest test-name regular expression within the Browser label
     required: false
   output-dir:
-    description: Directory for test logs, JUnit XML, and rendered images
+    description: Directory for test logs, JUnit XML, and comparison results
     default: BrowserRenderResults
   artifact-name:
     description: Name of the uploaded results artifact; use a unique name for each matrix job
@@ -38,6 +41,7 @@ runs:
         INPUT_CONFIGURATION: ${{inputs.configuration}}
         INPUT_MODELS_PATH: ${{inputs.models-path}}
         INPUT_ASSETS_PATH: ${{inputs.assets-path}}
+        RADIENT_BROWSER_TEST_GOLDEN_IMAGE_MODE: ${{inputs.golden-image-mode}}
         DILIGENT_BROWSER_EXECUTABLE: ${{inputs.browser}}
         INPUT_FILTER: ${{inputs.filter}}
         INPUT_OUTPUT_DIR: ${{inputs.output-dir}}

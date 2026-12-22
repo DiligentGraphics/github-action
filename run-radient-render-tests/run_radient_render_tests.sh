@@ -25,13 +25,10 @@ TEST_ARGS=(
     "--mode=$INPUT_MODE"
     "--models=$INPUT_MODELS_PATH"
     "--assets=$INPUT_ASSETS_PATH"
+    "--golden_image_mode=$INPUT_GOLDEN_IMAGE_MODE"
     "--max_channel_error=$INPUT_MAX_CHANNEL_ERROR"
     "--max_bad_pixel_ratio=$INPUT_MAX_BAD_PIXEL_RATIO"
 )
-
-if [[ "$INPUT_UPDATE_GOLDEN_IMAGES" == "true" ]]; then
-    TEST_ARGS+=("--update_golden_images")
-fi
 
 if [[ -n "$INPUT_ARGS" ]]; then
     # Extra arguments are expected to be whitespace-separated command-line options.

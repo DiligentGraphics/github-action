@@ -29,3 +29,83 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Test golden image comparison
         run: python -m unittest -v
+
+      - name: Prepare captures for the composite action
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          from PIL import Image
+
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          for directory in ("captures", "references"):
+              (root / directory).mkdir()
+          for backend in ("a", "b", "mismatch"):
+              name = f"frame_{backend}.png"
+              red = 2 if backend == "mismatch" else 1
+              Image.new("RGB", (2, 1)).save(root / "references" / name)
+              Image.new("RGB", (2, 1), (red, 0, 0)).save(root / "captures" / name)
+              image = {"path": name, "maxChannelError": 1, "maxBadPixelRatio": 0}
+              (root / "captures" / f"{backend}.json").write_text(json.dumps({"version": 1, "images": [image]}))
+
+      - name: Compare both manifests
+        uses: ./compare-golden-images
+        with:
+          captures-path: captures
+          references-path: references
+          manifests: |
+            a.json
+            b.json
+          output-dir: results
+
+      - name: Check comparison results
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          output = Path(os.environ["GITHUB_WORKSPACE"]) / "results"
+          report = json.loads((output / "results.json").read_text())
+          assert report["summary"] == {"total": 2, "passed": 2, "failed": 0}
+          for image in report["images"]:
+              assert (output / image["difference"]).is_file()
+
+      - name: Compare an intentional mismatch
+        id: mismatch
+        continue-on-error: true
+        uses: ./compare-golden-images
+        with:
+          captures-path: captures
+          references-path: references
+          manifests: mismatch.json
+          output-dir: mismatch-results
+          artifact-name: golden-image-mismatch-${{ github.run_attempt }}
+
+      - name: Check that the comparison failed
+        run: test "${{ steps.mismatch.outcome }}" = "failure"
+
+      - name: Download comparison diagnostics
+        uses: actions/download-artifact@v8
+        with:
+          name: golden-image-mismatch-${{ github.run_attempt }}
+          path: downloaded-results
+
+      - name: Verify downloaded report and difference image
+        working-directory: downloaded-results
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          from PIL import Image
+
+          report = json.loads(Path("results.json").read_text())
+          assert report["summary"] == {"total": 1, "passed": 0, "failed": 1}
+          image, = report["images"]
+          assert image["path"] == "frame_mismatch.png"
+          assert image["passed"] is False and image["badPixels"] == 2
+          assert image["difference"] == "differences/frame_mismatch.png"
+          with Image.open(image["difference"]) as diff:
+              assert diff.size == (4, 2)
+              assert diff.getpixel((2, 1)) == (32, 0, 0)  # 16x amplified difference

@@ -1,0 +1,70 @@
+name: "DiligentGraphics: Compare Golden Images"
+description: Compare captured PNGs with references using the tolerances in the capture manifests
+
+inputs:
+  captures-path:
+    description: Directory containing capture manifests and rendered PNGs
+    required: true
+  references-path:
+    description: Directory containing the reference PNGs
+    required: true
+  manifests:
+    description: Expected manifest paths relative to captures-path, one per line
+    required: true
+  output-dir:
+    description: Directory for results.json and difference images
+    default: GoldenImageResults
+  artifact-name:
+    description: Upload comparison results under this artifact name when set
+    required: false
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: Install comparison dependencies
+      shell: bash
+      run: python -m pip install -r "$GITHUB_ACTION_PATH/requirements.txt"
+
+    - name: Compare golden images
+      id: compare
+      working-directory: ${{github.workspace}}
+      shell: python
+      env:
+        INPUT_CAPTURES_PATH: ${{inputs.captures-path}}
+        INPUT_REFERENCES_PATH: ${{inputs.references-path}}
+        INPUT_MANIFESTS: ${{inputs.manifests}}
+        INPUT_OUTPUT_DIR: ${{inputs.output-dir}}
+      run: |
+        import os
+        import sys
+
+        sys.path.insert(0, os.environ["GITHUB_ACTION_PATH"])
+        from compare_golden_images import main
+
+        captures = os.environ["INPUT_CAPTURES_PATH"]
+        references = os.environ["INPUT_REFERENCES_PATH"]
+        output = os.environ["INPUT_OUTPUT_DIR"]
+        manifests = [line.strip() for line in os.environ["INPUT_MANIFESTS"].splitlines() if line.strip()]
+        if not captures or not references or not output:
+            sys.exit("Set captures-path, references-path and output-dir")
+        if not manifests:
+            sys.exit("Specify at least one expected capture manifest")
+
+        args = ["--captures", captures, "--references", references, "--output", output]
+        args.extend("--manifest=" + name for name in manifests)
+        status = main(args)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            print("report=true", file=stream)
+        sys.exit(status)
+
+    - name: Upload golden image comparison results
+      if: ${{ !cancelled() && inputs.artifact-name != '' && steps.compare.outputs.report == 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{inputs.artifact-name}}
+        path: ${{inputs.output-dir}}
+        if-no-files-found: error
