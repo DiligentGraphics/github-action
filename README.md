@@ -316,9 +316,14 @@ in double precision.
 Use a fresh output directory separate from both inputs. `results.json`
 contains per-image results and totals. If a manifest is missing or invalid,
 the report lists its name and error in `manifestErrors` and excludes all of
-its images from the totals. For each nonidentical image of matching dimensions,
-`differences/<path>` shows the reference and capture above the absolute RGB
-difference and its 16x amplification, including tolerated changes.
+its images from the totals.
+
+For each pair of matching dimensions with any RGB difference, even within
+tolerance, the comparator writes a PNG under `differences/` and records its
+path in `difference`. The filename ends in `_diff_OK_.png` if the comparison
+passes or `_diff_FAIL_.png` if it fails. The four panels show the reference,
+capture, absolute RGB difference, and 16x amplification. Exact RGB matches
+appear only in the report.
 
 | Exit code | Meaning |
 | --- | --- |

@@ -124,10 +124,12 @@ def compare_image(entry, captures, references, output):
     errors = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     histogram = errors.histogram()
     bad = sum(histogram[entry["maxChannelError"] + 1:])
-    difference = f"differences/{name}"
+    passed = bad <= allowed
+    status = "OK" if passed else "FAIL"
+    difference = f"differences/{name[:-4]}_diff_{status}_.png"
     write_difference(under(output, difference), reference, actual, delta)
     result.update(badPixels=bad, toleratedPixels=pixels - histogram[0] - bad,
-                  maxDifference=errors.getextrema()[1], passed=bad <= allowed, difference=difference)
+                  maxDifference=errors.getextrema()[1], passed=passed, difference=difference)
     return result
 
 

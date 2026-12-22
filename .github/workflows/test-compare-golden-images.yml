@@ -41,12 +41,15 @@ jobs:
           root = Path(os.environ["GITHUB_WORKSPACE"])
           for directory in ("captures", "references"):
               (root / directory).mkdir()
-          for backend in ("a", "b", "mismatch"):
+          # Allow one bad pixel per image.
+          for backend, bad in (("a", 0), ("b", 1), ("mismatch", 2)):
               name = f"frame_{backend}.png"
-              red = 2 if backend == "mismatch" else 1
               Image.new("RGB", (2, 1)).save(root / "references" / name)
-              Image.new("RGB", (2, 1), (red, 0, 0)).save(root / "captures" / name)
-              image = {"path": name, "maxChannelError": 1, "maxBadPixelRatio": 0}
+              capture = Image.new("RGB", (2, 1), (1, 0, 0))
+              for x in range(bad):
+                  capture.putpixel((x, 0), (2, 0, 0))
+              capture.save(root / "captures" / name)
+              image = {"path": name, "maxChannelError": 1, "maxBadPixelRatio": 0.5}
               (root / "captures" / f"{backend}.json").write_text(json.dumps({"version": 1, "images": [image]}))
 
       - name: Compare both manifests
@@ -69,6 +72,10 @@ jobs:
           output = Path(os.environ["GITHUB_WORKSPACE"]) / "results"
           report = json.loads((output / "results.json").read_text())
           assert report["summary"] == {"total": 2, "passed": 2, "failed": 0}
+          tolerated, accepted = report["images"]
+          assert tolerated["toleratedPixels"] == 2 and tolerated["badPixels"] == 0
+          assert tolerated["difference"] == "differences/frame_a_diff_OK_.png"
+          assert accepted["difference"] == "differences/frame_b_diff_OK_.png"
           for image in report["images"]:
               assert (output / image["difference"]).is_file()
 
@@ -105,7 +112,7 @@ jobs:
           image, = report["images"]
           assert image["path"] == "frame_mismatch.png"
           assert image["passed"] is False and image["badPixels"] == 2
-          assert image["difference"] == "differences/frame_mismatch.png"
+          assert image["difference"] == "differences/frame_mismatch_diff_FAIL_.png"
           with Image.open(image["difference"]) as diff:
               assert diff.size == (4, 2)
               assert diff.getpixel((2, 1)) == (32, 0, 0)  # 16x amplified difference
@@ -142,4 +149,5 @@ jobs:
           assert report["summary"] == {"total": 2, "passed": 1, "failed": 1}
           error, = report["manifestErrors"]
           assert error["manifest"] == "missing.json"
-          assert Path("differences/frame_mismatch.png").is_file()
+          assert Path("differences/frame_a_diff_OK_.png").is_file()
+          assert Path("differences/frame_mismatch_diff_FAIL_.png").is_file()
