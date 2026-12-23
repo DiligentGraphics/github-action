@@ -96,12 +96,36 @@ class UpdateGoldenImagesTest(unittest.TestCase):
     def test_invalid_and_resized_references_are_replaced(self):
         self.manifest(entry("corrupt.png"), entry("resized.png"))
         write_png(self.references / "resized.png", [(0, 0, 0), (0, 0, 0)])
-        (self.references / "corrupt.png").write_bytes(b"invalid PNG")
         for name in ("corrupt.png", "resized.png"):
             write_png(self.captures / name, [(1, 2, 3)])
+        # Keep IEND intact so the decoder itself raises an OSError.
+        (self.references / "corrupt.png").write_bytes((self.captures / "corrupt.png").read_bytes()[8:])
         self.assertEqual(self.run_cli()["summary"]["updated"], 2)
         for name, data in snapshot(self.references).items():
             self.assertEqual(data, (self.captures / name).read_bytes())
+
+    def test_reference_read_error_aborts_entire_update(self):
+        self.manifest(entry("new.png"), entry("near.png", 2))
+        reference = self.references.resolve() / "near.png"
+        write_png(reference, [(0, 0, 0)])
+        for name in ("new.png", "near.png"):
+            write_png(self.captures / name, [(1, 0, 0)])
+        before = snapshot(self.references)
+        read_bytes = Path.read_bytes
+
+        def fail_read(path):
+            if path == reference:
+                raise PermissionError("simulated read error")
+            return read_bytes(path)
+
+        for args in (("--dry-run",), ()):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()) as stderr:
+                with patch.object(Path, "read_bytes", fail_read), self.assertRaises(SystemExit) as error:
+                    self.run_cli(*args)
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("simulated read error", stderr.getvalue())
+                self.assertEqual(snapshot(self.references), before)
+                self.assertFalse(self.report.exists())
 
     def test_missing_and_corrupt_capture_abort_entire_update(self):
         self.manifest(entry("frame.png"), entry("missing.png"))

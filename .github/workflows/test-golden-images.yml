@@ -1,17 +1,20 @@
-name: Test golden image comparison
+name: Test golden image comparison and updates
 
 on:
   push:
     paths:
       - 'compare-golden-images/**'
-      - '.github/workflows/test-compare-golden-images.yml'
+      - 'update-golden-images/**'
+      - '.github/workflows/test-golden-images.yml'
   pull_request:
     paths:
       - 'compare-golden-images/**'
-      - '.github/workflows/test-compare-golden-images.yml'
+      - 'update-golden-images/**'
+      - '.github/workflows/test-golden-images.yml'
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -27,10 +30,13 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Test golden image comparison
+      - name: Run golden image unit tests
+        run: python -m unittest -v
+      - name: Test capture collection and snapshot publishing
+        working-directory: update-golden-images
         run: python -m unittest -v
 
-      - name: Prepare captures for the composite action
+      - name: Prepare captures for the composite actions
         shell: python
         run: |
           import json
@@ -39,23 +45,24 @@ jobs:
           from PIL import Image
 
           root = Path(os.environ["GITHUB_WORKSPACE"])
-          for directory in ("captures", "references"):
+          for directory in ("comparison-captures", "references"):
               (root / directory).mkdir()
           # Allow one bad pixel per image.
           for backend, bad in (("a", 0), ("b", 1), ("mismatch", 2)):
-              name = f"frame_{backend}.png"
-              Image.new("RGB", (2, 1)).save(root / "references" / name)
+              name = "flower_花.png" if backend == "b" else f"frame_{backend}.png"
+              reference = Image.new("RGB", (2, 1))
+              reference.save(root / "references" / name)
               capture = Image.new("RGB", (2, 1), (1, 0, 0))
               for x in range(bad):
                   capture.putpixel((x, 0), (2, 0, 0))
-              capture.save(root / "captures" / name)
+              capture.save(root / "comparison-captures" / name)
               image = {"path": name, "maxChannelError": 1, "maxBadPixelRatio": 0.5}
-              (root / "captures" / f"{backend}.json").write_text(json.dumps({"version": 1, "images": [image]}))
+              (root / "comparison-captures" / f"{backend}.json").write_text(json.dumps({"version": 1, "images": [image]}))
 
       - name: Compare both manifests
         uses: ./compare-golden-images
         with:
-          captures-path: captures
+          captures-path: comparison-captures
           references-path: references
           manifests: |
             a.json
@@ -75,7 +82,7 @@ jobs:
           tolerated, accepted = report["images"]
           assert tolerated["toleratedPixels"] == 2 and tolerated["badPixels"] == 0
           assert tolerated["difference"] == "differences/frame_a_diff_OK_.png"
-          assert accepted["difference"] == "differences/frame_b_diff_OK_.png"
+          assert accepted["difference"] == "differences/flower_花_diff_OK_.png"
           for image in report["images"]:
               assert (output / image["difference"]).is_file()
 
@@ -84,7 +91,7 @@ jobs:
         continue-on-error: true
         uses: ./compare-golden-images
         with:
-          captures-path: captures
+          captures-path: comparison-captures
           references-path: references
           manifests: mismatch.json
           output-dir: mismatch-results
@@ -122,7 +129,7 @@ jobs:
         continue-on-error: true
         uses: ./compare-golden-images
         with:
-          captures-path: captures
+          captures-path: comparison-captures
           references-path: references
           manifests: |
             a.json
@@ -151,3 +158,83 @@ jobs:
           assert error["manifest"] == "missing.json"
           assert Path("differences/frame_a_diff_OK_.png").is_file()
           assert Path("differences/frame_mismatch_diff_FAIL_.png").is_file()
+
+      - name: Prepare a Linux capture for the update preview
+        id: fixture
+        working-directory: .
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+
+          root = Path("linux-captures")
+          path = "GLTF/CI_Smoke/CI_Smoke_vk.png"
+          (root / path).parent.mkdir(parents=True)
+          shutil.copyfile("comparison-captures/frame_a.png", root / path)
+          manifest = json.loads(Path("comparison-captures/a.json").read_text())
+          manifest["images"][0]["path"] = path
+          (root / "manifest_vk.json").write_text(json.dumps(manifest))
+
+          # Only the build lookup is simulated. Download the actual artifact from this run.
+          env = os.environ
+          run = {"id": env["GITHUB_RUN_ID"], "event": "push", "path": ".github/workflows/build-linux.yml",
+                 "head_branch": env["GITHUB_REF_NAME"], "head_sha": env["GITHUB_SHA"],
+                 "html_url": f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"}
+          fixture = Path(env["RUNNER_TEMP"]) / "build-fixture"
+          fixture.mkdir()
+          gh = fixture / "gh"
+          gh.write_text(f"""#!/usr/bin/env python3
+          import os
+          import sys
+          if sys.argv[1] == "api":
+              print({json.dumps([{"workflow_runs": [run]}])!r})
+          else:
+              os.execv({shutil.which("gh")!r}, sys.argv)
+          """)
+          gh.chmod(0o755)
+          with open(env["GITHUB_PATH"], "a") as output:
+              print(fixture, file=output)
+          with open(env["GITHUB_OUTPUT"], "a") as output:
+              print(f"short_sha={env['GITHUB_SHA'][:12]}", file=output)
+
+      - name: Upload the Linux build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: RadientRenderImages-Linux-Clang-Release
+          path: linux-captures
+          overwrite: true
+
+      - name: Preview golden image updates without a write token
+        uses: ./update-golden-images
+        with:
+          project: Radient
+          test-data-branch: radient
+          windows: Skip
+          browser: Skip
+
+      - name: Download the preview report
+        uses: actions/download-artifact@v8
+        with:
+          name: RadientUpdate-${{ steps.fixture.outputs.short_sha }}-${{ github.run_attempt }}
+          path: downloaded-preview
+
+      - name: Verify the update plan and unchanged checkout
+        working-directory: .
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("downloaded-preview/update.json").read_text())
+          assert report["dryRun"] is True and report["mode"] == "failed"
+          assert report["summary"] == {"total": 1, "added": 1, "updated": 0, "skipped": 0}
+          summary = Path("update.md").read_text()
+          assert "| 1 | 0 | 0 |" in summary
+          assert f"/actions/runs/{os.environ['GITHUB_RUN_ID']}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']})" in summary
+          path = "GLTF/CI_Smoke/CI_Smoke_vk.png"
+          assert report["images"][0]["path"] == path
+          assert (Path("Captures") / path).is_file()
+          assert not (Path("DiligentTestData/GoldenImages") / path).exists()

@@ -141,16 +141,19 @@ def load_plan(captures, manifests):
 
 def read_png(root, name, role):
     """Return the decoded RGB image and the exact PNG bytes that were validated."""
+    # The updater can replace a corrupt reference, but must abort on a read error.
     try:
         data = under(root, name).read_bytes()
+    except FileNotFoundError as error:
+        raise FileNotFoundError(f"Missing {role} image: {name}") from error
+
+    try:
         if not data.endswith(PNG_IEND):
             raise ValueError(f"Missing or invalid IEND chunk in {name}")
         with Image.open(BytesIO(data), formats=["PNG"]) as image:
             image.verify()
         with Image.open(BytesIO(data), formats=["PNG"]) as image:
             return image.convert("RGB"), data
-    except FileNotFoundError as error:
-        raise ValueError(f"Missing {role} image: {name}") from error
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
         raise ValueError(f"Invalid {role} image: {error}") from error
 

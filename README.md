@@ -226,8 +226,7 @@ support the same `golden-image-mode` values.
 | `update` | Write captures without reading or comparing references. |
 | `compare_update` | Compare and replace references. Missing or mismatched references still fail the run. |
 
-Use `compare_update` to migrate from `update-golden-images: true`. For a
-separate comparison job, use `update` as shown below.
+Use `update` to capture images for a separate comparison job.
 
 ```yml
 - name: Radient Render Tests D3D11
@@ -261,13 +260,11 @@ separate directories before running the action.
     artifact-name: WindowsGoldenImageResults
 ```
 
-List every expected manifest in `manifests`, one per line, relative to
-`captures-path`. A missing or invalid manifest fails the action, but the
-comparator still processes all valid manifests. The action installs Python
-and Pillow and writes results to `output-dir` (default `GoldenImageResults`).
-Set `artifact-name` to upload the report and difference images even when
-manifest validation or image comparison fails. Use a unique artifact name
-for each matrix job.
+List the expected manifests relative to `captures-path`, one per line.
+A missing or invalid manifest fails the action. You still get results for
+the valid manifests in `output-dir` (default `GoldenImageResults`).
+Set `artifact-name` to upload the report and difference images even on
+failure. Use a unique name for each matrix job.
 
 ### Standalone utility
 
@@ -307,11 +304,9 @@ manifests even on case-insensitive file systems.
 }
 ```
 
-A pixel counts as bad once if any RGB channel differs by more than
-`maxChannelError` (0–255). Alpha is ignored. The allowed bad pixel count is
-the image pixel count multiplied by `maxBadPixelRatio` (0–1), rounded down.
-As in Core, the ratio is stored in single precision before multiplication
-in double precision.
+A pixel counts as bad if any RGB channel differs by more than `maxChannelError`
+(0–255). Alpha is ignored. An image passes if the fraction of bad pixels
+does not exceed `maxBadPixelRatio` (0–1).
 
 Use a fresh output directory separate from both inputs. `results.json`
 contains per-image results and totals. If a manifest is missing or invalid,
@@ -325,11 +320,9 @@ passes or `_diff_FAIL_.png` if it fails. The four panels show the reference,
 capture, absolute RGB difference, and 16x amplification. Exact RGB matches
 have no difference PNG.
 
-The log marks exact RGB matches with `[PASS]`, accepted differences with
-yellow `[DIFF]`, and failures with red `[FAIL]`. The summary is green on
-success and red on failure. Failed image and manifest paths are repeated
-at the end. Colors are enabled in GitHub Actions and interactive terminals.
-Set `NO_COLOR=1` to disable them.
+The log marks exact matches with `[PASS]`, differences within tolerance with
+`[DIFF]`, and failures with `[FAIL]`. Failed paths appear again at the end.
+Set `NO_COLOR=1` to disable colors.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -337,10 +330,84 @@ Set `NO_COLOR=1` to disable them.
 | 1 | All manifests were valid but at least one comparison failed, including missing, corrupt or differently sized images. |
 | 2 | Invalid arguments, missing or invalid manifests, or failure to produce the results file. This takes precedence over image mismatches. |
 
+## update-golden-images
+
+Preview or publish golden images from existing CI builds. The default dry run
+shows which references would change in `DiligentGraphics/DiligentTestData`.
+
+| Mode | Images to update |
+| --- | --- |
+| `failed` (default) | Missing, corrupt, differently sized or out-of-tolerance references |
+| `all` | Everything in `failed`, plus RGB differences within tolerance |
+
+### Updating from CI builds
+
+Call the action from a trusted manual workflow on a GitHub-hosted Ubuntu runner
+with read permissions for `actions`, `contents` and `pull-requests`.
+
+```yml
+- name: Update Radient golden images
+  uses: DiligentGraphics/github-action/update-golden-images@v42
+  with:
+    project: Radient
+    source: ${{ inputs.source }}
+    windows: ${{ inputs.windows }}
+    linux: ${{ inputs.linux }}
+    browser: ${{ inputs.browser }}
+    mode: ${{ inputs.mode }}
+    dry-run: ${{ inputs.dry_run }}
+    test-data-branch: radient
+    token: ${{ !inputs.dry_run && secrets.UPDATE_GOLDEN_IMAGES_TOKEN || '' }}
+```
+
+| `source` | Builds to use |
+| --- | --- |
+| Blank | Push builds for the selected branch tip at dispatch time |
+| Commit SHA (7–40 characters) | Push builds for that commit |
+| `#123` | Builds for the current test merge of open PR #123 |
+
+Choose `Release` (default), `Debug` or `Skip` for each platform. Select at
+least one. Failed comparisons are fine, but every selected build must have
+complete captures for the requested revision. If the PR base has advanced,
+update or rebase the PR branch to trigger fresh builds.
+
+Review the counts in the job summary. Download the
+`<project>Update-<short-sha>-<attempt>` artifact for per-image decisions in
+`update.json`.
+
+**Publishing rewrites the tip of `test-data-branch`.** Use a dedicated
+snapshot branch. Set `dry-run: 'false'` and supply a `token` with **Contents**
+read and write access to DiligentTestData. The token owner must be allowed
+to force-push to that branch.
+
+Each published update adds a Markdown file in `GoldenImageUpdates/` listing
+the source builds, who ran the update, and which images were added or
+replaced. The job summary links to the file. Previews and runs with no
+changes leave the branch untouched. If someone else updates the branch
+during a run, rerun the workflow against the latest references.
+
+### Required build artifacts
+
+Use `build-windows.yml`, `build-linux.yml` and `build-emscripten.yml` for
+Windows, Linux and Chrome respectively. PR builds must use the corresponding
+local `build-<platform>-configuration.yml` workflow. Name each artifact
+`<prefix>-<configuration>-<Release|Debug>`, for example
+`RadientRenderImages-Linux-Clang-Release`. Include a `manifest_<backend>.json`
+and its PNGs for each listed backend.
+
+| Project | Prefix | Windows-x64 | Linux-Clang | Chrome | Image directories |
+| --- | --- | --- | --- | --- | --- |
+| Radient | `RadientRenderImages` | d3d11, d3d12, wgpu | vk | chrome_wgpu | GLTF, PostEffects |
+| Samples | `SampleRenderImages` | d3d11_sw, d3d12_sw, wgpu | vk_sw, gl | chrome_wgpu | Samples, Tutorials |
+
+Native filenames must end in `_<backend>.png`. Chrome uses `_wgpu.png` and
+places its image directories under `Chrome/`.
+
 ### Updating golden images locally
 
-Use `update_golden_images.py` with the same dependencies and capture manifests.
-Preview the changes first, then omit `--dry-run` to apply them.
+Use the [standalone utility prerequisites](#standalone-utility) and list
+each required manifest. Preview the changes first, then omit `--dry-run`
+to update local files. The command never commits or pushes changes.
 
 ```sh
 python compare-golden-images/update_golden_images.py \
@@ -352,27 +419,21 @@ python compare-golden-images/update_golden_images.py \
   --dry-run
 ```
 
-- List each required manifest explicitly. The updater validates every capture
-  in those manifests before changing any references. A missing or invalid
-  manifest or capture aborts the entire update.
-- `--mode failed` (default) replaces references that fail comparison.
-  `--mode all` also replaces images with RGB differences within tolerance.
-  Both modes add missing references and replace corrupt or differently sized
-  references. They leave exact RGB matches and unrelated files untouched.
-- `--report` specifies the JSON report file (default `update.json` in the
-  current directory). Keep it outside both image directories. The report
-  records the mode, dry-run flag, totals, and the action and reason for each
-  image. A dry run writes only the report.
+The [update modes](#update-golden-images) match the CI action. Unlisted
+references stay untouched. A dry run writes only the report. Use `--report`
+to change its location (default `update.json`). Keep it outside both image
+directories.
 
-The updater stages the exact PNG bytes it validated and backs up references
-before replacing them. On a write error, it attempts to undo every change.
-If any restoration fails, it reports the affected paths and keeps the remaining
-backups in the directory printed in the error message. The updater never
-prunes old references, commits, or pushes changes.
+Missing or invalid captures or manifests stop the update. If a write fails
+and some references cannot be restored, the error lists the affected paths
+and the backup directory.
 
-Run the comparison and update tests with
-`python -m unittest discover -s compare-golden-images -v`.
-They generate their own images and require no GPU or test data checkout.
+Run the tests from the repository root.
+
+```sh
+python -m unittest discover -s compare-golden-images -v
+python -m unittest discover -s update-golden-images -v
+```
 
 ## clean-disk-ubuntu
 
@@ -524,9 +585,8 @@ this action only compares images.
 
 ## run-radient-render-browser-tests
 
-Runs the already-built Radient browser binding suites and golden-image tests
-through CTest in headless Chrome/SwiftShader on Linux. The test list, render
-manifest, timeouts, and image-comparison tolerances remain in DiligentFX.
+Runs the prebuilt Radient browser binding suites and golden-image tests
+in headless Chrome with SwiftShader on Linux.
 The action uploads the verbose CTest log, JUnit XML, and render reports,
 including after a test failure. In comparison modes it also uploads rendered
 images and differences.
@@ -550,12 +610,10 @@ match the native action. In `update` mode the calling workflow separately
 uploads `<assets-path>/GoldenImages`, which contains `manifest_chrome_wgpu.json`
 and the captures under `Chrome/GLTF`.
 
-Core, Tools, and Radient CPU/GPU actions use `common/run_browser_tests.sh` to select Python and
-software rendering flags for the host platform. Their shared Core harness discovers
-Chrome on `PATH` or in standard Windows/macOS installation directories. On Windows,
-ANGLE uses D3D11 WARP and WebGPU uses SwiftShader, so no hardware GPU is required.
-The Linux Samples and Radient JavaScript actions use `common/chrome_swiftshader.sh`.
-Their module-specific harnesses manage browser sessions and report failures. Build and asset-checkout steps remain in the calling workflow.
+Build the tests and check out the assets before running the browser actions.
+For Core, Tools and Radient CPU/GPU tests, install Chrome on `PATH` or in
+its standard Windows or macOS location. Windows runners can use software
+rendering without a hardware GPU.
 
 ## setup-java-bindings, build-java-binding-tests, and run-java-binding-tests
 
