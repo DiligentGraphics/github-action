@@ -1,0 +1,18 @@
+name: "DiligentGraphics: Check CI Status"
+description: Verify the latest result of every job across workflow attempts
+
+inputs:
+  expected-jobs:
+    description: Number of jobs that must pass, excluding skipped jobs and the status job itself
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check individual job results
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CHECK_RUN_ID: ${{ job.check_run_id }}
+        EXPECTED_JOBS: ${{ inputs.expected-jobs }}
+      run: python3 "$GITHUB_ACTION_PATH/check_ci_status.py"

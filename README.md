@@ -119,6 +119,32 @@ steps:
 ```
 
 
+## check-ci-status
+
+Checks that each required job passed on its most recent attempt. Use this in the
+final status job after checking its dependencies so that rerunning one matrix
+job cannot hide failures in other configurations.
+
+Give each job a unique, stable name. Set `expected-jobs` to the number of jobs
+that must pass, including any pre-checks and comparisons. Exclude the status job
+itself and jobs that are intentionally skipped. Update the count when the matrix changes.
+
+```yml
+status:
+  needs: build
+  if: always()
+  runs-on: ubuntu-latest
+  permissions:
+    actions: read
+  steps:
+    - run: test "${{ needs.build.result }}" = success
+    - uses: DiligentGraphics/github-action/check-ci-status@v42
+      if: github.run_attempt > 1
+      with:
+        expected-jobs: 4 # Two builds and two comparisons
+```
+
+
 ## run-core-tests
 
 Runs Diligent Core tests for the current configuration.

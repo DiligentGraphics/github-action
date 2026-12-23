@@ -1,0 +1,75 @@
+name: Test CI status check
+
+on:
+  push:
+    paths:
+      - 'check-ci-status/**'
+      - '.github/workflows/test-ci-status.yml'
+  pull_request:
+    paths:
+      - 'check-ci-status/**'
+      - '.github/workflows/test-ci-status.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -m unittest discover -s check-ci-status -v
+
+  status:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the successful test job using the GitHub API
+        uses: ./check-ci-status
+        with:
+          expected-jobs: 1
+
+      - name: Simulate reruns of two failed comparisons
+        working-directory: check-ci-status
+        run: |
+          cat > gh <<'PY'
+          #!/usr/bin/env python3
+          import json
+          import os
+          from test_check_ci_status import job
+
+          attempt = int(os.environ["TEST_ATTEMPT"])
+          jobs = [
+              job("Debug", 1, "failure"),
+              job("Release", 1, "failure"),
+              job("Debug", 2, "success"),
+              job("CI Status", attempt, None, os.environ["CHECK_RUN_ID"]),
+          ]
+          if attempt == 3:
+              jobs.append(job("Release", 3, "success"))
+          print(json.dumps([{"total_count": len(jobs), "jobs": jobs}]))
+          PY
+          chmod +x gh
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Check the partial rerun with only Debug passing
+        id: partial
+        continue-on-error: true
+        uses: ./check-ci-status
+        env:
+          TEST_ATTEMPT: 2
+        with:
+          expected-jobs: 2
+
+      - name: Verify the outstanding Release failure blocked CI
+        run: test "${{ steps.partial.outcome }}" = failure
+
+      - name: Check that CI passes once Release also succeeds
+        uses: ./check-ci-status
+        env:
+          TEST_ATTEMPT: 3
+        with:
+          expected-jobs: 2
