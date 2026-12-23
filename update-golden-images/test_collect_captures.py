@@ -36,6 +36,7 @@ class CollectCapturesTest(unittest.TestCase):
                       for backend in ("d3d11", "d3d12", "wgpu", "vk")}
         self.paths["chrome_wgpu"] = "Chrome/GLTF/Cube/Cube_wgpu.png"
         self.missing_image = None
+        self.failed_backend = None
         self.downloads = []
 
     def download(self, repo, run_id, artifact, directory):
@@ -52,6 +53,8 @@ class CollectCapturesTest(unittest.TestCase):
             image = {"path": path, "maxChannelError": 1, "maxBadPixelRatio": 0}
             manifest = directory / f"manifest_{backend}.json"
             manifest.write_text(json.dumps({"version": 1, "images": [image]}), encoding="utf-8")
+            if backend != self.failed_backend:
+                (directory / f"success_{backend}").touch()
             if backend != self.missing_image:
                 (directory / path).parent.mkdir(parents=True, exist_ok=True)
                 (directory / path).touch()
@@ -156,6 +159,23 @@ class CollectCapturesTest(unittest.TestCase):
             self.collect([build("windows", 1)], windows="Release")
         with self.assertRaisesRegex(ValueError, "at least one platform"):
             self.collect([])
+
+    def test_reject_complete_captures_from_failed_render_tests(self):
+        # A test can write all its PNGs and still fail a validation check.
+        for platform, selection, backend in [
+            ("windows", {"windows": "Release"}, "d3d12"),
+            ("linux", {"linux": "Debug"}, "vk"),
+            ("emscripten", {"browser": "Release"}, "chrome_wgpu"),
+        ]:
+            self.failed_backend = backend
+            with self.subTest(backend=backend), self.assertRaisesRegex(ValueError, f"success_{backend}"):
+                self.collect([build(platform, 1)], **selection)
+
+    def test_failed_workflow_can_supply_successful_captures(self):
+        # The separate image comparison may be the reason for updating.
+        run = dict(build("linux", 1), conclusion="failure")
+        result = self.collect([run], linux="Debug")
+        self.assertEqual(result["manifests"], ["manifest_vk.json"])
 
     def test_samples_linux_requires_vulkan_and_opengl_images(self):
         runs = [build("linux", 1, repo="DiligentGraphics/DiligentSamples")]

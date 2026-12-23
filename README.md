@@ -239,8 +239,11 @@ Use `update` to capture images for a separate comparison job.
 ```
 
 In `update` mode, start with an empty `<assets-path>/GoldenImages` directory
-in a disposable checkout. Keep it between backends. The calling workflow
-uploads this directory with its relative paths and manifests intact.
+in a disposable checkout. Keep it between backends.
+
+In both `update` and `compare_update`, the native and browser actions write
+`success_<backend>` next to the capture manifest only when the tests pass.
+Upload the entire directory, including the markers and manifests.
 
 ## compare-golden-images
 
@@ -367,9 +370,9 @@ with read permissions for `actions`, `contents` and `pull-requests`.
 | `#123` | Builds for the current test merge of open PR #123 |
 
 Choose `Release` (default), `Debug` or `Skip` for each platform. Select at
-least one. Failed comparisons are fine, but every selected build must have
-complete captures for the requested revision. If the PR base has advanced,
-update or rebase the PR branch to trigger fresh builds.
+least one. Failed comparisons are fine. Previews and updates require successful
+rendering and complete captures for every selected backend. If the PR base
+has advanced, update or rebase the PR branch to trigger fresh builds.
 
 Review the counts in the job summary. Download the
 `<project>Update-<short-sha>-<attempt>` artifact for per-image decisions in
@@ -392,8 +395,10 @@ Use `build-windows.yml`, `build-linux.yml` and `build-emscripten.yml` for
 Windows, Linux and Chrome respectively. PR builds must use the corresponding
 local `build-<platform>-configuration.yml` workflow. Name each artifact
 `<prefix>-<configuration>-<Release|Debug>`, for example
-`RadientRenderImages-Linux-Clang-Release`. Include a `manifest_<backend>.json`
-and its PNGs for each listed backend.
+`RadientRenderImages-Linux-Clang-Release`. Include `manifest_<backend>.json`,
+`success_<backend>` and the PNGs for each listed backend. Older artifacts
+without success markers can still be compared. Rerun the capture tests with
+the updated render actions to use their images for an update.
 
 | Project | Prefix | Windows-x64 | Linux-Clang | Chrome | Image directories |
 | --- | --- | --- | --- | --- | --- |

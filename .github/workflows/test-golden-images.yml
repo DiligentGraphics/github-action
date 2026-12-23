@@ -4,11 +4,15 @@ on:
   push:
     paths:
       - 'compare-golden-images/**'
+      - 'run-radient-render-tests/**'
+      - 'common/verify_test_mode.sh'
       - 'update-golden-images/**'
       - '.github/workflows/test-golden-images.yml'
   pull_request:
     paths:
       - 'compare-golden-images/**'
+      - 'run-radient-render-tests/**'
+      - 'common/verify_test_mode.sh'
       - 'update-golden-images/**'
       - '.github/workflows/test-golden-images.yml'
   workflow_dispatch:
@@ -169,13 +173,24 @@ jobs:
           from pathlib import Path
           import shutil
 
-          root = Path("linux-captures")
+          root = Path("linux-captures/GoldenImages")
           path = "GLTF/CI_Smoke/CI_Smoke_vk.png"
           (root / path).parent.mkdir(parents=True)
           shutil.copyfile("comparison-captures/frame_a.png", root / path)
           manifest = json.loads(Path("comparison-captures/a.json").read_text())
           manifest["images"][0]["path"] = path
-          (root / "manifest_vk.json").write_text(json.dumps(manifest))
+          (root.parent / "manifest_vk.json").write_text(json.dumps(manifest))
+
+          # Simulate a renderer that can fail after writing every capture.
+          renderer = Path("build/DiligentFX/Tests/RadientRenderTest/RadientRenderTest")
+          renderer.parent.mkdir(parents=True)
+          renderer.write_text("""#!/bin/bash
+          set -e
+          echo "Running tests in Vulkan-SW mode"
+          cp linux-captures/manifest_vk.json linux-captures/GoldenImages/
+          exit "${RENDER_STATUS:-0}"
+          """)
+          renderer.chmod(0o755)
 
           # Only the build lookup is simulated. Download the actual artifact from this run.
           env = os.environ
@@ -199,11 +214,52 @@ jobs:
           with open(env["GITHUB_OUTPUT"], "a") as output:
               print(f"short_sha={env['GITHUB_SHA'][:12]}", file=output)
 
+      - name: Simulate a successful compare_update run
+        uses: ./run-radient-render-tests
+        env:
+          DILIGENT_BUILD_DIR: build
+        with:
+          mode: vk_sw
+          models-path: .
+          assets-path: linux-captures
+          golden-image-mode: compare_update
+
+      - name: Check that compare_update marked the captures for publication
+        working-directory: linux-captures/GoldenImages
+        run: test -f success_vk
+
+      - name: Simulate a failed rendering test
+        id: failed_render
+        continue-on-error: true
+        uses: ./run-radient-render-tests
+        env:
+          DILIGENT_BUILD_DIR: build
+          RENDER_STATUS: '1'
+        with: &render_inputs
+          mode: vk_sw
+          models-path: .
+          assets-path: linux-captures
+          golden-image-mode: update
+
+      - name: Check that failed captures remain available only for diagnostics
+        working-directory: linux-captures/GoldenImages
+        run: |
+          test "${{ steps.failed_render.outcome }}" = failure
+          test -f manifest_vk.json
+          test -f GLTF/CI_Smoke/CI_Smoke_vk.png
+          test ! -e success_vk
+
+      - name: Simulate successful rendering for the update preview
+        uses: ./run-radient-render-tests
+        env:
+          DILIGENT_BUILD_DIR: build
+        with: *render_inputs
+
       - name: Upload the Linux build artifact
         uses: actions/upload-artifact@v7
         with:
           name: RadientRenderImages-Linux-Clang-Release
-          path: linux-captures
+          path: linux-captures/GoldenImages
           overwrite: true
 
       - name: Preview golden image updates without a write token

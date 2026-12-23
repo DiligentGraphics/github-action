@@ -50,14 +50,26 @@ runs:
         INPUT_ARGS:                ${{inputs.args}}
       shell: bash
       run: |
-        # Diligent Radient Render Tests
+        # Both write modes invalidate a previous capture for this backend.
+        if [[ "$INPUT_GOLDEN_IMAGE_MODE" == update || "$INPUT_GOLDEN_IMAGE_MODE" == compare_update ]]; then
+          backend="${INPUT_MODE%_sw}"
+          if [[ ! "$backend" =~ ^[a-z0-9]+$ ]]; then
+            echo "::error::Invalid render test mode"
+            exit 1
+          fi
+          captures="${INPUT_ASSETS_PATH:?Set assets-path}/GoldenImages"
+          rm -f -- "$captures/success_$backend" "$captures/manifest_$backend.json"
+        fi
         chmod +x "${{github.action_path}}/run_radient_render_tests.sh"
         "${{github.action_path}}/run_radient_render_tests.sh"
 
     - name: Verify Test Output
       if: success()
+      working-directory: ${{github.workspace}}
       env:
-        INPUT_MODE: ${{inputs.mode}}
+        INPUT_MODE:              ${{inputs.mode}}
+        INPUT_ASSETS_PATH:       ${{inputs.assets-path}}
+        INPUT_GOLDEN_IMAGE_MODE: ${{inputs.golden-image-mode}}
       shell: bash
       run: |
         # Verify Test Output
@@ -67,4 +79,10 @@ runs:
         if [[ "$EXIT_CODE" != "0" ]]; then
           echo "::error:: Radient render tests output verification failed! Please examine it to find mismatches."
           exit "$EXIT_CODE"
+        fi
+        backend="${INPUT_MODE%_sw}"
+        captures="$INPUT_ASSETS_PATH/GoldenImages"
+        mode="$INPUT_GOLDEN_IMAGE_MODE"
+        if [[ ( "$mode" == update || "$mode" == compare_update ) && -f "$captures/manifest_$backend.json" ]]; then
+          touch "$captures/success_$backend"
         fi

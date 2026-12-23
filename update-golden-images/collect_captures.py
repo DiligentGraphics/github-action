@@ -120,6 +120,9 @@ def collect_manifest(root, captures, project, backend):
     manifest = root / name
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError(f"Missing or invalid {name}")
+    marker = root / f"success_{backend}"
+    if marker.is_symlink() or not marker.is_file():
+        raise ValueError(f"Cannot confirm rendering succeeded for {backend}: missing or invalid {marker.name}")
     # Native and Chrome WebGPU use the same suffix. Only Chrome stores images under Chrome/.
     prefix = "Chrome/" if backend == "chrome_wgpu" else ""
     directories = tuple(f"{prefix}{directory}/" for directory in project.directories)

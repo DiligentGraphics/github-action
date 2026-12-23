@@ -45,7 +45,17 @@ runs:
         DILIGENT_BROWSER_EXECUTABLE: ${{inputs.browser}}
         INPUT_FILTER: ${{inputs.filter}}
         INPUT_OUTPUT_DIR: ${{inputs.output-dir}}
-      run: bash "${{github.action_path}}/run_radient_render_browser_tests.sh"
+      run: |
+        captures="${INPUT_ASSETS_PATH:?Set assets-path}/GoldenImages"
+        mode="$RADIENT_BROWSER_TEST_GOLDEN_IMAGE_MODE"
+        if [[ "$mode" == update || "$mode" == compare_update ]]; then
+          rm -f -- "$captures/success_chrome_wgpu" "$captures/manifest_chrome_wgpu.json"
+        fi
+        bash "${{github.action_path}}/run_radient_render_browser_tests.sh"
+        # A CTest filter can select only the JavaScript binding tests.
+        if [[ ( "$mode" == update || "$mode" == compare_update ) && -f "$captures/manifest_chrome_wgpu.json" ]]; then
+          touch "$captures/success_chrome_wgpu"
+        fi
 
     - name: Upload Radient render browser test results
       if: ${{always()}}
