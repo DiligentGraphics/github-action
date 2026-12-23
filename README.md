@@ -121,9 +121,9 @@ steps:
 
 ## check-ci-status
 
-Checks that each required job passed on its most recent attempt. Use this in the
-final status job after checking its dependencies so that rerunning one matrix
-job cannot hide failures in other configurations.
+Checks that each required job passed on its most recent attempt. Run this in the
+final status job on every attempt to catch missing jobs on the initial run and
+failures left over from partial reruns.
 
 Give each job a unique, stable name. Set `expected-jobs` to the number of jobs
 that must pass, including any pre-checks and comparisons. Exclude the status job
@@ -139,7 +139,6 @@ status:
   steps:
     - run: test "${{ needs.build.result }}" = success
     - uses: DiligentGraphics/github-action/check-ci-status@v42
-      if: github.run_attempt > 1
       with:
         expected-jobs: 4 # Two builds and two comparisons
 ```
@@ -256,7 +255,7 @@ Use `update` to capture images for a separate comparison job.
 
 ```yml
 - name: Radient Render Tests D3D11
-  uses: DiligentGraphics/github-action/run-radient-render-tests@master
+  uses: DiligentGraphics/github-action/run-radient-render-tests@v42
   with:
     mode: d3d11_sw
     models-path: ${{github.workspace}}/glTF-Sample-Assets
@@ -279,7 +278,7 @@ separate directories before running the action.
 
 ```yml
 - name: Compare golden images
-  uses: DiligentGraphics/github-action/compare-golden-images@master
+  uses: DiligentGraphics/github-action/compare-golden-images@v42
   with:
     captures-path: captures/GoldenImages
     references-path: DiligentTestData/GoldenImages
@@ -359,7 +358,7 @@ Set `NO_COLOR=1` to disable colors.
 | 1 | All manifests were valid but at least one comparison failed, including missing, corrupt or differently sized images. |
 | 2 | Invalid arguments, missing or invalid manifests, or failure to produce the results file. This takes precedence over image mismatches. |
 
-## update-golden-images
+## prepare-golden-images and publish-golden-images
 
 Preview or publish golden images from existing CI builds. The default dry run
 shows which references would change in `DiligentGraphics/DiligentTestData`.
@@ -371,22 +370,49 @@ shows which references would change in `DiligentGraphics/DiligentTestData`.
 
 ### Updating from CI builds
 
-Call the action from a trusted manual workflow on a GitHub-hosted Ubuntu runner
-with read permissions for `actions`, `contents` and `pull-requests`.
+Use two jobs in one manual workflow. Give the preparation job read access to
+`actions`, `contents` and `pull-requests`. Only the publishing job uses the
+protected `golden-images` environment.
 
 ```yml
-- name: Update Radient golden images
-  uses: DiligentGraphics/github-action/update-golden-images@v42
-  with:
-    project: Radient
-    source: ${{ inputs.source }}
-    windows: ${{ inputs.windows }}
-    linux: ${{ inputs.linux }}
-    browser: ${{ inputs.browser }}
-    mode: ${{ inputs.mode }}
-    dry-run: ${{ inputs.dry_run }}
-    test-data-branch: radient
-    token: ${{ !inputs.dry_run && secrets.UPDATE_GOLDEN_IMAGES_TOKEN || '' }}
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      artifact-id: ${{ steps.prepare.outputs.artifact-id }}
+      base-sha: ${{ steps.prepare.outputs.base-sha }}
+    steps:
+      - id: prepare
+        uses: DiligentGraphics/github-action/prepare-golden-images@v42
+        with:
+          project: Radient
+          source: ${{ inputs.source }}
+          windows: ${{ inputs.windows }}
+          linux: ${{ inputs.linux }}
+          browser: ${{ inputs.browser }}
+          mode: ${{ inputs.mode }}
+          dry-run: ${{ inputs.dry_run }}
+          test-data-branch: radient
+
+  publish:
+    needs: prepare
+    if: ${{ !inputs.dry_run && needs.prepare.outputs.artifact-id != '' }}
+    environment: golden-images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: DiligentGraphics/github-action/publish-golden-images@v42
+        with:
+          project: Radient
+          test-data-branch: radient
+          artifact-id: ${{ needs.prepare.outputs.artifact-id }}
+          base-sha: ${{ needs.prepare.outputs.base-sha }}
+          token: ${{ secrets.UPDATE_GOLDEN_IMAGES_TOKEN }}
 ```
 
 | `source` | Builds to use |
@@ -400,14 +426,18 @@ least one. Failed comparisons are fine. Previews and updates require successful
 rendering and complete captures for every selected backend. If the PR base
 has advanced, update or rebase the PR branch to trigger fresh builds.
 
-Review the counts in the job summary. Download the
-`<project>Update-<short-sha>-<attempt>` artifact for per-image decisions in
-`update.json`.
+Set `dry-run` to `false` to request publication. Review the preparation
+summary and the `<project>Update-<short-sha>-<attempt>` artifact before
+approving. It contains `update.json`, `update.md` and the changed PNGs.
+Previews and unchanged runs include only the reports and skip approval.
 
 **Publishing rewrites the tip of `test-data-branch`.** Use a dedicated
-snapshot branch. Set `dry-run: 'false'` and supply a `token` with **Contents**
-read and write access to DiligentTestData. The token owner must be allowed
-to force-push to that branch.
+snapshot branch. Configure the `golden-images` environment with required
+reviewers and restrict deployments to the trusted workflow branch.
+Store `UPDATE_GOLDEN_IMAGES_TOKEN` only in that environment and remove any
+repository-level copy. Use a fine-grained token with **Contents** read and
+write access to DiligentTestData. The owner must be allowed to force-push
+to the snapshot branch.
 
 Each published update adds a Markdown file in `GoldenImageUpdates/` listing
 the source builds, who ran the update, and which images were added or
@@ -422,9 +452,7 @@ Windows, Linux and Chrome respectively. PR builds must use the corresponding
 local `build-<platform>-configuration.yml` workflow. Name each artifact
 `<prefix>-<configuration>-<Release|Debug>`, for example
 `RadientRenderImages-Linux-Clang-Release`. Include `manifest_<backend>.json`,
-`success_<backend>` and the PNGs for each listed backend. Older artifacts
-without success markers can still be compared. Rerun the capture tests with
-the updated render actions to use their images for an update.
+`success_<backend>` and the PNGs for each listed backend.
 
 | Project | Prefix | Windows-x64 | Linux-Clang | Chrome | Image directories |
 | --- | --- | --- | --- | --- | --- |
@@ -450,7 +478,7 @@ python compare-golden-images/update_golden_images.py \
   --dry-run
 ```
 
-The [update modes](#update-golden-images) match the CI action. Unlisted
+The [update modes](#prepare-golden-images-and-publish-golden-images) match CI. Unlisted
 references stay untouched. A dry run writes only the report. Use `--report`
 to change its location (default `update.json`). Keep it outside both image
 directories.
@@ -463,7 +491,8 @@ Run the tests from the repository root.
 
 ```sh
 python -m unittest discover -s compare-golden-images -v
-python -m unittest discover -s update-golden-images -v
+python -m unittest discover -s prepare-golden-images -v
+python -m unittest discover -s publish-golden-images -v
 ```
 
 ## clean-disk-ubuntu
@@ -624,7 +653,7 @@ images and differences.
 
 ```yml
 - name: Test Radient in Chrome
-  uses: DiligentGraphics/github-action/run-radient-render-browser-tests@master
+  uses: DiligentGraphics/github-action/run-radient-render-browser-tests@v42
   with:
     models-path: ${{github.workspace}}/glTF-Sample-Assets
     assets-path: ${{github.workspace}}/DiligentTestData

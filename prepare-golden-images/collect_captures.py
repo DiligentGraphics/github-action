@@ -8,24 +8,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "compare-golden-images"))
 from compare_golden_images import load_manifest
 
-
-class Project(NamedTuple):
-    artifact_prefix: str
-    directories: tuple[str, ...]
-    windows: tuple[str, ...]
-    linux: tuple[str, ...]
-
-
-# The caller selects the project. Downloaded manifests cannot choose their own destinations.
-PROJECTS = {
-    "Radient": Project("RadientRenderImages", ("GLTF", "PostEffects"), ("d3d11", "d3d12", "wgpu"), ("vk",)),
-    "Samples": Project("SampleRenderImages", ("Samples", "Tutorials"), ("d3d11_sw", "d3d12_sw", "wgpu"), ("vk_sw", "gl")),
-}
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
+from golden_images import PROJECTS, check_capture_path
 
 
 def api(endpoint, *, paginate=False):
@@ -65,7 +53,7 @@ def select_builds(repo, source, workflows):
         head_sha = pr["head"]["sha"]
         sha = pr["merge_commit_sha"]
         links.append(f"- [PR {source}]({pr['html_url']}) at `{head_sha[:12]}`")
-        revision = f"PR {number} (merge {sha[:12]})"
+        revision = f"PR {source} (merge {sha[:12]})"
     else:
         # A blank source pins the selected branch at dispatch time.
         event = "push"
@@ -106,15 +94,6 @@ def select_builds(repo, source, workflows):
     return builds, dict(sha=sha, revision=revision, builds=links)
 
 
-def check_windows_path(path):
-    # Linux and browser captures must also be safe to check out on Windows.
-    for part in path.split("/"):
-        stem = part.partition(".")[0].rstrip(" ").upper()
-        if (part.endswith((" ", ".")) or re.search(r'[<>:"\\|?*]', part)
-                or re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", stem)):
-            raise ValueError(f"Invalid Windows path component {part!r} in capture {path!r}")
-
-
 def collect_manifest(root, captures, project, backend):
     name = f"manifest_{backend}.json"
     manifest = root / name
@@ -123,15 +102,9 @@ def collect_manifest(root, captures, project, backend):
     marker = root / f"success_{backend}"
     if marker.is_symlink() or not marker.is_file():
         raise ValueError(f"Cannot confirm rendering succeeded for {backend}: missing or invalid {marker.name}")
-    # Native and Chrome WebGPU use the same suffix. Only Chrome stores images under Chrome/.
-    prefix = "Chrome/" if backend == "chrome_wgpu" else ""
-    directories = tuple(f"{prefix}{directory}/" for directory in project.directories)
-    suffix = f"_{backend.removeprefix('chrome_')}.png"
     for entry in load_manifest(root, name, set()).values():
         path = entry["path"]
-        if not path.startswith(directories) or not path.endswith(suffix) or not path.isprintable():
-            raise ValueError(f"Unexpected capture path for {name}: {path!r}")
-        check_windows_path(path)
+        check_capture_path(path, project, name)
         image = root / path
         if image.resolve() != image or not image.is_file():
             raise ValueError(f"Missing or invalid capture for {name}: {path}")

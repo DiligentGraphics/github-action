@@ -1,5 +1,5 @@
-name: "DiligentGraphics: Update Golden Images"
-description: Preview golden image updates from CI builds or publish a new DiligentTestData snapshot
+name: "DiligentGraphics: Prepare Golden Images"
+description: Compare CI captures and prepare the changed golden images for review
 
 inputs:
   project:
@@ -20,15 +20,20 @@ inputs:
   test-data-branch:
     description: DiligentTestData branch containing the golden image snapshot
     required: true
-  token:
-    description: DiligentTestData write token used only to publish a changed snapshot
-    required: false
   mode:
     description: Update failed comparisons (failed) or all RGB differences (all)
     default: failed
   dry-run:
-    description: Preview changes without modifying reference images
+    description: Produce only the report without preparing images for publication
     default: 'true'
+
+outputs:
+  artifact-id:
+    description: Prepared update artifact ID, empty for previews and unchanged snapshots
+    value: ${{ steps.update.outputs.publish == 'true' && steps.upload.outputs.artifact-id || '' }}
+  base-sha:
+    description: DiligentTestData commit used for comparison
+    value: ${{ steps.references.outputs.commit }}
 
 runs:
   using: composite
@@ -56,58 +61,29 @@ runs:
       run: python "$GITHUB_ACTION_PATH/collect_captures.py"
 
     - name: Check out current golden images
+      id: references
       uses: actions/checkout@v6
       with:
         repository: DiligentGraphics/DiligentTestData
         ref: refs/heads/${{ inputs.test-data-branch }}
         path: DiligentTestData
-        # Amending a shallow tip requires its parent to preserve the initial commit.
-        fetch-depth: 2
-        sparse-checkout: |
-          GoldenImages
-          GoldenImageUpdates
+        sparse-checkout: GoldenImages
         persist-credentials: false
 
-    - name: Update golden images
+    - name: Prepare changed golden images
       id: update
       working-directory: ${{ github.workspace }}
-      shell: python
+      shell: bash
       env:
         PYTHONIOENCODING: utf-8
         MANIFESTS: ${{ steps.source.outputs.manifests }}
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
-      run: |
-        import json
-        import os
-        from pathlib import Path
-        import sys
-
-        sys.path.insert(0, str(Path(os.environ["GITHUB_ACTION_PATH"]).parent / "compare-golden-images"))
-        from update_golden_images import main
-
-        dry_run = os.environ["INPUT_DRY_RUN"].lower()
-        if dry_run not in ("true", "false"):
-            sys.exit("Set dry-run to true or false")
-
-        args = ["--captures", "Captures", "--references", "DiligentTestData/GoldenImages",
-                "--mode", os.environ["INPUT_MODE"]]
-        args.extend("--manifest=" + name for name in os.environ["MANIFESTS"].splitlines())
-        if dry_run == "true":
-            args.append("--dry-run")
-        main(args)
-
-        summary = json.loads(Path("update.json").read_text(encoding="utf-8"))["summary"]
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            for key in ("added", "updated", "skipped"):
-                print(f"{key}={summary[key]}", file=stream)
-
-    - name: Upload golden image update report
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ steps.source.outputs.artifact }}
-        path: update.json
-        if-no-files-found: error
+        PROJECT: ${{ inputs.project }}
+        TEST_DATA_BRANCH: ${{ inputs.test-data-branch }}
+        BASE_SHA: ${{ steps.references.outputs.commit }}
+        REVISION: ${{ steps.source.outputs.revision }}
+      run: python "$GITHUB_ACTION_PATH/prepare_update.py"
 
     - name: Summarize golden image changes
       shell: bash
@@ -125,14 +101,12 @@ runs:
           | Added | Updated | Skipped |
           | ---: | ---: | ---: |
           | ${{ steps.update.outputs.added }} | ${{ steps.update.outputs.updated }} | ${{ steps.update.outputs.skipped }} |
-      run: printf '%s\n' "$SUMMARY" | tee -a "$GITHUB_STEP_SUMMARY" > update.md
+      run: printf '%s\n' "$SUMMARY" | tee -a "$GITHUB_STEP_SUMMARY" > GoldenImageUpdate/update.md
 
-    - name: Publish the golden image snapshot and update record
-      if: ${{ inputs.dry-run == 'false' && (steps.update.outputs.added > 0 || steps.update.outputs.updated > 0) }}
-      shell: bash
-      working-directory: ${{ github.workspace }}
-      env:
-        GH_TOKEN: ${{ inputs.token }}
-        TEST_DATA_BRANCH: ${{ inputs.test-data-branch }}
-        COMMIT_MESSAGE: Update ${{ inputs.project }} golden images for ${{ github.event.repository.name }} ${{ steps.source.outputs.revision }}
-      run: python "$GITHUB_ACTION_PATH/publish_snapshot.py"
+    - name: Upload golden image update
+      id: upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.source.outputs.artifact }}
+        path: GoldenImageUpdate
+        if-no-files-found: error

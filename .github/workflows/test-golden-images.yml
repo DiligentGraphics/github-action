@@ -6,14 +6,18 @@ on:
       - 'compare-golden-images/**'
       - 'run-radient-render-tests/**'
       - 'common/verify_test_mode.sh'
-      - 'update-golden-images/**'
+      - 'common/golden_images.py'
+      - 'prepare-golden-images/**'
+      - 'publish-golden-images/**'
       - '.github/workflows/test-golden-images.yml'
   pull_request:
     paths:
       - 'compare-golden-images/**'
       - 'run-radient-render-tests/**'
       - 'common/verify_test_mode.sh'
-      - 'update-golden-images/**'
+      - 'common/golden_images.py'
+      - 'prepare-golden-images/**'
+      - 'publish-golden-images/**'
       - '.github/workflows/test-golden-images.yml'
   workflow_dispatch:
 
@@ -24,6 +28,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.prepare.outputs.artifact-id }}
+      base-sha: ${{ steps.prepare.outputs.base-sha }}
     defaults:
       run:
         working-directory: compare-golden-images
@@ -36,8 +43,11 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Run golden image unit tests
         run: python -m unittest -v
-      - name: Test capture collection and snapshot publishing
-        working-directory: update-golden-images
+      - name: Test capture collection and preparation
+        working-directory: prepare-golden-images
+        run: python -m unittest -v
+      - name: Test snapshot publishing
+        working-directory: publish-golden-images
         run: python -m unittest -v
 
       - name: Prepare captures for the composite actions
@@ -101,17 +111,47 @@ jobs:
           output-dir: mismatch-results
           artifact-name: golden-image-mismatch-${{ github.run_attempt }}
 
-      - name: Check that the comparison failed
-        run: test "${{ steps.mismatch.outcome }}" = "failure"
+      - name: Compare with one missing backend manifest
+        id: partial
+        continue-on-error: true
+        uses: ./compare-golden-images
+        with:
+          captures-path: comparison-captures
+          references-path: references
+          manifests: |
+            a.json
+            missing.json
+            mismatch.json
+          output-dir: partial-results
+          artifact-name: golden-image-partial-${{ github.run_attempt }}
+
+      - name: Check that both comparisons failed
+        run: |
+          test "${{ steps.mismatch.outcome }}" = "failure"
+          test "${{ steps.partial.outcome }}" = "failure"
 
       - name: Download comparison diagnostics
-        uses: actions/download-artifact@v8
-        with:
-          name: golden-image-mismatch-${{ github.run_attempt }}
-          path: downloaded-results
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A finalized artifact may take a few seconds to appear in the run.
+          download_diagnostics() {
+            local name="golden-image-$1-$GITHUB_RUN_ATTEMPT"
+            for delay in 0 1 2 4 8; do
+              sleep "$delay"
+              if gh run download "$GITHUB_RUN_ID" --name "$name" --dir "downloaded-$1-results"; then
+                return 0
+              fi
+            done
+            echo "::error::Failed to download $name"
+            return 1
+          }
+          download_diagnostics mismatch
+          download_diagnostics partial
 
       - name: Verify downloaded report and difference image
-        working-directory: downloaded-results
+        working-directory: downloaded-mismatch-results
         shell: python
         run: |
           import json
@@ -128,34 +168,13 @@ jobs:
               assert diff.size == (4, 2)
               assert diff.getpixel((2, 1)) == (32, 0, 0)  # 16x amplified difference
 
-      - name: Compare with one missing backend manifest
-        id: partial
-        continue-on-error: true
-        uses: ./compare-golden-images
-        with:
-          captures-path: comparison-captures
-          references-path: references
-          manifests: |
-            a.json
-            missing.json
-            mismatch.json
-          output-dir: partial-results
-          artifact-name: golden-image-partial-${{ github.run_attempt }}
-
-      - name: Download partial comparison diagnostics
-        uses: actions/download-artifact@v8
-        with:
-          name: golden-image-partial-${{ github.run_attempt }}
-          path: downloaded-partial-results
-
-      - name: Verify the action failed and reported both available backends
+      - name: Verify the partial report includes both available backends
         working-directory: downloaded-partial-results
         shell: python
         run: |
           import json
           from pathlib import Path
 
-          assert "${{ steps.partial.outcome }}" == "failure"
           report = json.loads(Path("results.json").read_text())
           assert report["summary"] == {"total": 2, "passed": 1, "failed": 1}
           error, = report["manifestErrors"]
@@ -163,8 +182,7 @@ jobs:
           assert Path("differences/frame_a_diff_OK_.png").is_file()
           assert Path("differences/frame_mismatch_diff_FAIL_.png").is_file()
 
-      - name: Prepare a Linux capture for the update preview
-        id: fixture
+      - name: Prepare a Linux capture for the update
         working-directory: .
         shell: python
         run: |
@@ -211,8 +229,6 @@ jobs:
           gh.chmod(0o755)
           with open(env["GITHUB_PATH"], "a") as output:
               print(fixture, file=output)
-          with open(env["GITHUB_OUTPUT"], "a") as output:
-              print(f"short_sha={env['GITHUB_SHA'][:12]}", file=output)
 
       - name: Simulate a successful compare_update run
         uses: ./run-radient-render-tests
@@ -249,7 +265,7 @@ jobs:
           test -f GLTF/CI_Smoke/CI_Smoke_vk.png
           test ! -e success_vk
 
-      - name: Simulate successful rendering for the update preview
+      - name: Simulate successful rendering for the update
         uses: ./run-radient-render-tests
         env:
           DILIGENT_BUILD_DIR: build
@@ -262,19 +278,15 @@ jobs:
           path: linux-captures/GoldenImages
           overwrite: true
 
-      - name: Preview golden image updates without a write token
-        uses: ./update-golden-images
+      - name: Prepare golden images without a write token
+        id: prepare
+        uses: ./prepare-golden-images
         with:
           project: Radient
           test-data-branch: radient
           windows: Skip
           browser: Skip
-
-      - name: Download the preview report
-        uses: actions/download-artifact@v8
-        with:
-          name: RadientUpdate-${{ steps.fixture.outputs.short_sha }}-${{ github.run_attempt }}
-          path: downloaded-preview
+          dry-run: 'false'
 
       - name: Verify the update plan and unchanged checkout
         working-directory: .
@@ -284,13 +296,39 @@ jobs:
           import os
           from pathlib import Path
 
-          report = json.loads(Path("downloaded-preview/update.json").read_text())
-          assert report["dryRun"] is True and report["mode"] == "failed"
+          assert "${{ steps.prepare.outputs.artifact-id }}".isdigit()
+          root = Path("GoldenImageUpdate")
+          report = json.loads((root / "update.json").read_text())
+          assert report["dryRun"] is False and report["mode"] == "failed"
           assert report["summary"] == {"total": 1, "added": 1, "updated": 0, "skipped": 0}
-          summary = Path("update.md").read_text()
+          summary = (root / "update.md").read_text()
           assert "| 1 | 0 | 0 |" in summary
           assert f"/actions/runs/{os.environ['GITHUB_RUN_ID']}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']})" in summary
           path = "GLTF/CI_Smoke/CI_Smoke_vk.png"
           assert report["images"][0]["path"] == path
-          assert (Path("Captures") / path).is_file()
+          assert (Path("Captures") / path).read_bytes() == (root / "GoldenImages" / path).read_bytes()
           assert not (Path("DiligentTestData/GoldenImages") / path).exists()
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Stage the downloaded update on a fresh runner without push credentials
+        id: publish
+        uses: ./publish-golden-images
+        continue-on-error: true
+        with:
+          project: Radient
+          test-data-branch: radient
+          artifact-id: ${{ needs.test.outputs.artifact-id }}
+          base-sha: ${{ needs.test.outputs.base-sha }}
+          token: ''
+      - name: Verify the local snapshot was committed and the push was blocked
+        run: |
+          test "${{ steps.publish.outcome }}" = failure
+          image=GoldenImages/GLTF/CI_Smoke/CI_Smoke_vk.png
+          git -C DiligentTestData show "HEAD:$image" | cmp - "GoldenImageUpdate/$image"
+          git -C DiligentTestData log -1 --format=%s | grep -F "Update Radient golden images for ${GITHUB_REPOSITORY#*/}"

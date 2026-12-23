@@ -107,7 +107,7 @@ def apply_updates(staging, references, changes, pending_report, report_path):
             shutil.rmtree(backups)
 
 
-def update(captures, references, manifests, mode, dry_run, report_path):
+def update(captures, references, manifests, mode, dry_run, report_path, *, changes_dir=None):
     if not captures.is_dir():
         raise ValueError(f"Missing capture directory: {captures}")
     if captures.is_relative_to(references) or references.is_relative_to(captures):
@@ -132,10 +132,13 @@ def update(captures, references, manifests, mode, dry_run, report_path):
         temp = stack.enter_context(tempfile.TemporaryDirectory(dir=report_path.parent))
         pending = Path(temp) / "update.json"
         pending.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        if dry_run or not changes:
-            pending.replace(report_path)
-        else:
+        if changes and not dry_run and changes_dir is None:
             apply_updates(staging, references, changes, pending, report_path)
+        else:
+            if staging is not None:
+                # CI publishes the validated bytes on a separate runner after approval.
+                staging.rename(changes_dir)
+            pending.replace(report_path)
 
     if dry_run:
         print("Dry run. No references changed.")
@@ -143,6 +146,7 @@ def update(captures, references, manifests, mode, dry_run, report_path):
         print(f"[{image['action'].upper()}] {image['path']} ({image['reason']})")
     print(f"Selected {len(images)} images: {added} to add, {summary['updated']} to update, "
           f"{summary['skipped']} unchanged")
+    return report
 
 
 def main(argv=None):

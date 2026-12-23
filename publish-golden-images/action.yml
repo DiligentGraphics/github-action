@@ -1,0 +1,70 @@
+name: "DiligentGraphics: Publish Golden Images"
+description: Publish a reviewed golden image update to DiligentTestData
+
+inputs:
+  project:
+    description: Project whose golden images are being published (Radient or Samples)
+    required: true
+  test-data-branch:
+    description: DiligentTestData snapshot branch to update
+    required: true
+  artifact-id:
+    description: Artifact ID from prepare-golden-images in this workflow run
+    required: true
+  base-sha:
+    description: DiligentTestData commit used for comparison
+    required: true
+  token:
+    description: DiligentTestData write token used only for the push
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Require one prepared artifact and a reference commit
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        BASE_SHA: ${{ inputs.base-sha }}
+      run: |
+        [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+
+    - name: Download the approved update
+      uses: actions/download-artifact@v8
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: GoldenImageUpdate
+
+    - name: Check out the snapshot branch
+      uses: actions/checkout@v6
+      with:
+        repository: DiligentGraphics/DiligentTestData
+        ref: refs/heads/${{ inputs.test-data-branch }}
+        path: DiligentTestData
+        # Amending the tip requires its parent to preserve the initial commit.
+        fetch-depth: 2
+        sparse-checkout: |
+          GoldenImages
+          GoldenImageUpdates
+        persist-credentials: false
+
+    - name: Validate changed paths and commit the snapshot
+      id: snapshot
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        PROJECT: ${{ inputs.project }}
+        TEST_DATA_BRANCH: ${{ inputs.test-data-branch }}
+        BASE_SHA: ${{ inputs.base-sha }}
+      run: python3 -I "$GITHUB_ACTION_PATH/publish_snapshot.py"
+
+    - name: Push the snapshot and update record
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        TEST_DATA_BRANCH: ${{ inputs.test-data-branch }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        RECORD: ${{ steps.snapshot.outputs.record }}
+      run: python3 -I "$GITHUB_ACTION_PATH/publish_snapshot.py" --push

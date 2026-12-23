@@ -103,7 +103,7 @@ class CollectCapturesTest(unittest.TestCase):
         sleep.assert_called_once_with(2)
         self.assertEqual(self.downloads, [1])
         self.assertEqual(result["sha"], MERGE)
-        self.assertIn(MERGE[:12], result["revision"])
+        self.assertEqual(result["revision"], f"PR #123 (merge {MERGE[:12]})")
 
     @patch("time.sleep")
     def test_only_pending_mergeability_gets_bounded_retries(self, sleep):
