@@ -1,104 +1,70 @@
 name: "DiligentGraphics: Clean Disk Space"
-description: "Remove unneeded packages and tools to free disk space"
+description: "Free disk space on Ubuntu runners for Android builds"
 
 inputs:
   preserve-android-ndk:
     description: Android NDK version to preserve
     required: false
-    default: "27.0.12077973"
+    default: "30.0.16248370"
 
 runs:
-  using: "composite" # must be set to "composite"
-
+  using: "composite"
   steps:
-    - name:  Available disk space
+    - name: Disk space before cleanup
       shell: bash
-      run: |
-        # Available disk space
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
+      run: df -h /
 
-    - name:  Remove .NET
+    - name: Remove .NET and Swift
       shell: bash
       run: |
-        # Remove .NET
-        sudo rm -rf /usr/share/dotnet || echo "::warning::Failed to remove .NET"
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
+        sudo rm -rf /usr/share/dotnet /usr/share/swift || echo "::warning::Failed to remove .NET or Swift"
 
-    - name:  Remove Swift
+    - name: Remove cached tools except Java
       shell: bash
       run: |
-        # Remove Swift
-        sudo rm -rf /usr/share/swift || echo "::warning::Failed to remove Swift"
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
+        # Android builds use the preinstalled JDK through actions/setup-java after cleanup.
+        cache="${RUNNER_TOOL_CACHE:-${AGENT_TOOLSDIRECTORY:-}}"
+        if [[ -d "$cache" && ! "$cache" -ef / ]]; then
+          sudo find "$cache" -mindepth 1 -maxdepth 1 ! -name 'Java_*' -exec rm -rf -- {} + \
+            || echo "::warning::Failed to remove cached tools"
+        fi
 
-    - name:  Remove CodeQL Action Bundles
+    - name: Remove unused Android NDKs
       shell: bash
+      env:
+        NDK_VERSION: ${{ inputs.preserve-android-ndk }}
       run: |
-        # Remove CodeQL Action Bundles
-        sudo rm -rf /opt/hostedtoolcache/CodeQL || echo "::warning::Failed to remove CodeQL Action Bundles"
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
+        ndk_dir="${ANDROID_HOME:-}/ndk"
+        version_pattern='^[0-9]+\.[0-9]+\.[0-9]+$'
+        if [[ -z "${ANDROID_HOME:-}" || ! -d "$ndk_dir" ]]; then
+          echo "::warning::Android NDK directory not found. Skipping NDK cleanup."
+          exit 0
+        fi
+        keep="$ndk_dir/$NDK_VERSION"
+        if [[ ! "$NDK_VERSION" =~ $version_pattern || ! -d "$keep" || -L "$keep" ]]; then
+          echo "::warning::Cannot verify the requested Android NDK. Skipping NDK cleanup."
+          exit 0
+        fi
 
-    - name:  Remove image tool cache
-      shell: bash
-      run: |
-        # Remove image tool cache
-        sudo rm -rf "$AGENT_TOOLSDIRECTORY" || echo "::warning::Failed to remove image tool cache"
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
-
-    - name:  Remove unused Android NDKs
-      shell: bash
-      run: |
-        # Remove unused Android NDKs
-        ANDROID_NDK_DIR=/usr/local/lib/android/sdk/ndk
-        echo "Current NDKs:"
-        ls $ANDROID_NDK_DIR
-        for dir in $ANDROID_NDK_DIR/* ; do
-          if [ "${dir%/}" != "$ANDROID_NDK_DIR/${{ inputs.preserve-android-ndk }}" ]; then
-            rm -rf "$dir"
+        for dir in "$ndk_dir"/*; do
+          version="${dir##*/}"
+          if [[ -d "$dir" && ! -L "$dir" && "$version" =~ $version_pattern && "$dir" != "$keep" ]]; then
+            rm -rf -- "$dir" || echo "::warning::Failed to remove Android NDK $version"
           fi
         done
-        echo "Remaining NDKs:"
-        ls $ANDROID_NDK_DIR
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
 
-    - name:  Remove cached Docker images
+    - name: Remove cached Docker images
       shell: bash
       run: |
-        # Remove cached Docker images
         sudo docker image prune --all --force || echo "::warning::Failed to remove Docker images"
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
 
-    - name:  Remove ASP.NET Core
+    - name: Remove unused packages and clear the APT cache
       shell: bash
       run: |
-        # Remove ASP.NET Core
-        sudo apt-get remove -y '^aspnetcore-.*'  --fix-missing || echo "::warning::Failed to remove ASP.NET Core"
-        echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
+        sudo apt-get remove -y azure-cli --fix-missing || echo "::warning::Failed to remove Azure CLI"
+        sudo apt-get remove -y google-chrome-stable firefox --fix-missing || echo "::warning::Failed to remove Chrome and Firefox"
+        sudo apt-get clean || echo "::warning::Failed to clean the APT cache"
 
-    - name:  Remove Azure CLI
+    - name: Disk space after cleanup
       shell: bash
-      run: |
-        # Remove Azure CLI
-         sudo apt-get remove -y azure-cli --fix-missing || echo "::warning::Failed to remove Azure CLI"
-         echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
-
-    - name:  Remove Chrome and Firefox
-      shell: bash
-      run: |
-         # Remove Chrome and Firefox
-         sudo apt-get remove -y google-chrome-stable firefox --fix-missing || echo "::warning::Failed to remove Chrome and Firefox"
-         echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
-
-    - name:  APT Cleanup
-      shell: bash
-      run: |
-         # APT Cleanup
-         sudo apt-get autoremove -y || echo "::warning::Failed to remove unneeded packages"
-         sudo apt-get clean || echo "::warning::Failed to clean up"
-         echo -e "Free disk space: $(df -BM / | awk 'NR==2 {print $4}' | sed 's/M//') MB\n "
-
-    - name:  Disk space after cleanup
-      shell: bash
-      run: |
-        # Disk space after cleanup
-        df -h
+      run: df -h /

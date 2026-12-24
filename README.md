@@ -509,14 +509,15 @@ python -m unittest discover -s publish-golden-images -v
 
 ## clean-disk-ubuntu
 
-Removes unneeded packages and tools to free disk space.
-
-Example:
+Frees disk space for Android builds on GitHub-hosted Ubuntu runners.
+Keeps cached JDKs and the specified Android NDK (default `30.0.16248370`).
+If the requested NDK is missing, all installed NDKs are kept.
 
 ```yml
 - name: Clean Disk
   uses: DiligentGraphics/github-action/clean-disk-ubuntu@master
-  preserve-android-ndk: 27.0.12077973
+  with:
+    preserve-android-ndk: '30.0.16248370'
 ```
 
 
