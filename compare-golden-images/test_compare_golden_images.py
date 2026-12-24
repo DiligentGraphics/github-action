@@ -115,7 +115,7 @@ class CompareGoldenImagesTest(unittest.TestCase):
         self.assertEqual(report["summary"], {"total": 1, "passed": 1, "failed": 0})
         self.assertEqual(report["images"][0]["maxDifference"], 0)
         self.assertNotIn("difference", report["images"][0])
-        self.assertFalse((self.output / "differences").exists())
+        self.assertEqual(list(self.output.iterdir()), [self.output / "results.json"])
 
     def test_within_channel_threshold_writes_ok_difference(self):
         self.manifest([entry(threshold=2)])
@@ -125,7 +125,7 @@ class CompareGoldenImagesTest(unittest.TestCase):
         self.assertEqual(image["badPixels"], 0)
         self.assertEqual(image["toleratedPixels"], 1)
         self.assertEqual(image["maxDifference"], 2)
-        self.assertEqual(image["difference"], "differences/scene/frame_diff_OK_.png")
+        self.assertEqual(image["difference"], "Passed/frame_diff_OK_.png")
         with Image.open(self.output / image["difference"]) as diff:
             self.assertEqual(diff.getpixel((0, 1)), (1, 2, 0))
 
@@ -142,8 +142,8 @@ class CompareGoldenImagesTest(unittest.TestCase):
         accepted, failed = report["images"]
         self.assertTrue(accepted["passed"])
         self.assertFalse(failed["passed"])
-        self.assertEqual(accepted["difference"], "differences/accepted_diff_OK_.png")
-        self.assertEqual(failed["difference"], "differences/failed_diff_FAIL_.png")
+        self.assertEqual(accepted["difference"], "Passed/accepted_diff_OK_.png")
+        self.assertEqual(failed["difference"], "Failed/failed_diff_FAIL_.png")
         for result in report["images"]:
             self.assertEqual(result["badPixels"], 1)
             self.assertEqual(result["toleratedPixels"], 1)
@@ -179,12 +179,28 @@ class CompareGoldenImagesTest(unittest.TestCase):
         results = {r["path"]: r for r in report["images"]}
         self.assertTrue(results[first["path"]]["passed"])
         self.assertFalse(results[second["path"]]["passed"])
-        self.assertEqual(results[first["path"]]["difference"], "differences/GLTF/A/A_wgpu_diff_OK_.png")
-        self.assertEqual(results[second["path"]]["difference"], "differences/Chrome/GLTF/A/A_wgpu_diff_FAIL_.png")
+        self.assertEqual(results[first["path"]]["difference"], "Passed/A_wgpu_diff_OK_.png")
+        self.assertEqual(results[second["path"]]["difference"], "Failed/A_wgpu_Chrome_diff_FAIL_.png")
         for image in results.values():
             self.assertTrue((self.output / image["difference"]).is_file())
         selected = self.run_cli(0, "--manifest", "manifest_wgpu.json")
         self.assertEqual(selected["summary"]["total"], 1)
+
+    def test_flat_differences_keep_each_image_with_the_same_filename(self):
+        names = ["GLTF/A/A_wgpu.png", "Chrome/GLTF/A/A_wgpu.png", "PostEffects/A/a_wgpu.png",
+                 "Other/A_wgpu_2.png"]
+        self.manifest([entry(name) for name in names])
+        for value, name in enumerate(names, 1):
+            write_png(self.references / name, [(0, 0, 0)])
+            write_png(self.captures / name, [(value, 0, 0)])
+
+        images = self.run_cli(1)["images"]
+        self.assertEqual(len({image["difference"].casefold() for image in images}), len(names))
+        for value, image in enumerate(images, 1):
+            path = Path(image["difference"])
+            self.assertEqual(path.parent, Path("Failed"))
+            with Image.open(self.output / path) as diff:
+                self.assertEqual(diff.getpixel((1, 0)), (value, 0, 0))
 
     def test_missing_or_corrupt_images_and_size_mismatch_do_not_stop_comparison(self):
         names = ["missing.png", "new.png", "corrupt.png", "bad_ref.png", "size.png", "good.png"]

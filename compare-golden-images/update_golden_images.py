@@ -10,30 +10,34 @@ import tempfile
 from compare_golden_images import compare_pixels, load_plan, read_png, under
 
 
-def decide_update(entry, actual, references, mode):
+def decide_update(entry, actual, references, mode, differences):
     name = entry["path"]
     target = under(references, name)
     if target.resolve() != target:
         raise ValueError(f"Reference path contains a symbolic link: {name}")
     if not target.exists():
-        return "add", "missing reference"
+        return {"action": "add", "reason": "missing reference"}
     if not target.is_file():
         raise ValueError(f"Expected a reference file: {name}")
 
     try:
         reference, _ = read_png(references, name, "reference")
-        result, _ = compare_pixels(entry, actual, reference)
+        result, delta = compare_pixels(entry, actual, reference)
     except ValueError as error:
         # A valid capture can replace an invalid or differently sized reference.
-        return "update", str(error)
-    if result["maxDifference"] == 0:
-        return "skip", "identical"
-    if not result["passed"]:
-        return "update", "failed comparison"
-    return ("update" if mode == "all" else "skip"), "within tolerance"
+        return {"action": "update", "reason": str(error)}
+    if delta is None:
+        return {"action": "skip", "reason": "identical"}
+
+    passed = result["passed"]
+    decision = {"action": "update" if not passed or mode == "all" else "skip",
+                "reason": "within tolerance" if passed else "failed comparison"}
+    if differences is not None:
+        decision["difference"] = differences.write(name, passed, reference, actual, delta)
+    return decision
 
 
-def plan_updates(captures, references, manifests, mode, dry_run, stack):
+def plan_updates(captures, references, manifests, mode, dry_run, stack, differences):
     entries, errors = load_plan(captures, manifests)
     if errors:
         raise ValueError("One or more required manifests are missing or invalid")
@@ -51,8 +55,8 @@ def plan_updates(captures, references, manifests, mode, dry_run, stack):
     for entry in entries:
         name = entry["path"]
         actual, data = read_png(captures, name, "captured")
-        action, reason = decide_update(entry, actual, references, mode)
-        if not dry_run and action != "skip":
+        decision = decide_update(entry, actual, references, mode, differences)
+        if not dry_run and decision["action"] != "skip":
             if staging is None:
                 # Stage on the destination filesystem so each replacement is atomic.
                 parent = references if references.exists() else references.parent
@@ -62,7 +66,7 @@ def plan_updates(captures, references, manifests, mode, dry_run, stack):
             new = staging / name
             new.parent.mkdir(parents=True, exist_ok=True)
             new.write_bytes(data)
-        images.append({"manifest": entry["manifest"], "path": name, "action": action, "reason": reason})
+        images.append({"manifest": entry["manifest"], "path": name, **decision})
     return images, staging
 
 
@@ -107,7 +111,7 @@ def apply_updates(staging, references, changes, pending_report, report_path):
             shutil.rmtree(backups)
 
 
-def update(captures, references, manifests, mode, dry_run, report_path, *, changes_dir=None):
+def update(captures, references, manifests, mode, dry_run, report_path, *, changes_dir=None, differences=None):
     if not captures.is_dir():
         raise ValueError(f"Missing capture directory: {captures}")
     if captures.is_relative_to(references) or references.is_relative_to(captures):
@@ -120,7 +124,7 @@ def update(captures, references, manifests, mode, dry_run, report_path, *, chang
         raise ValueError(f"Expected a reference directory: {references}")
 
     with ExitStack() as stack:
-        images, staging = plan_updates(captures, references, manifests, mode, dry_run, stack)
+        images, staging = plan_updates(captures, references, manifests, mode, dry_run, stack, differences)
         changes = [image for image in images if image["action"] != "skip"]
         added = sum(image["action"] == "add" for image in changes)
         summary = {"total": len(images), "added": added, "updated": len(changes) - added,

@@ -62,9 +62,22 @@ runs:
         sys.exit(status)
 
     - name: Upload golden image comparison results
+      id: upload
       if: ${{ !cancelled() && inputs.artifact-name != '' && steps.compare.outputs.report == 'true' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{inputs.artifact-name}}
         path: ${{inputs.output-dir}}
         if-no-files-found: error
+
+    - name: Link comparison results and difference images
+      if: ${{ !cancelled() && steps.upload.outputs.artifact-url != '' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        RESULTS_URL: ${{ steps.upload.outputs.artifact-url }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+      run: |
+        if [[ -d "$OUTPUT_DIR/Failed" || -d "$OUTPUT_DIR/Passed" ]]; then
+          printf '[Download comparison results and difference images](%s)\n' "$RESULTS_URL" >> "$GITHUB_STEP_SUMMARY"
+        fi

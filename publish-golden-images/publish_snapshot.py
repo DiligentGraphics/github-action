@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
-from golden_images import PROJECTS, check_capture_path
+from golden_images import PROJECTS, check_capture_path, format_image_list
 
 
 REPO = Path("DiligentTestData")
@@ -64,10 +64,13 @@ def validate_update(project, branch, base):
         name = seen.get(existing.casefold())
         if name and existing != name:
             raise ValueError(f"Reference path differs only in case: {existing} and {name}")
-    return report, changes
+    summary = (ARTIFACT / "update.md").read_text(encoding="utf-8").rstrip()
+    if not summary.endswith("\n\n" + format_image_list(report["images"])):
+        raise ValueError("The image list in update.md does not match the prepared update")
+    return report, changes, summary
 
 
-def write_record(repo, images):
+def write_record(repo, summary):
     now = datetime.now(timezone.utc)
     actor = os.environ.get("GITHUB_TRIGGERING_ACTOR") or os.environ["GITHUB_ACTOR"]
     run = os.environ["GITHUB_RUN_ID"]
@@ -75,15 +78,8 @@ def write_record(repo, images):
     record = Path("GoldenImageUpdates") / f"{now:%Y-%m-%d_%H-%M-%SZ}-{run}-{attempt}.md"
     (repo / record.parent).mkdir(exist_ok=True)
     with (repo / record).open("x", encoding="utf-8", newline="\n") as stream:
-        print((ARTIFACT / "update.md").read_text(encoding="utf-8").rstrip(), file=stream)
+        print(summary, file=stream)
         print(f"\nPublished by `{actor}` on {now:%Y-%m-%d at %H:%M:%S} UTC.", file=stream)
-        for action, title in (("add", "Added images"), ("update", "Updated images")):
-            paths = sorted(image["path"] for image in images if image["action"] == action)
-            if paths:
-                print(f"\n### {title}\n", file=stream)
-                for path in paths:
-                    # Indented code keeps Markdown in contributor-supplied names literal.
-                    print(f"    {path}", file=stream)
     return record
 
 
@@ -92,12 +88,12 @@ def main():
     base = os.environ["BASE_SHA"]
     if subprocess.check_output([*GIT, "rev-parse", "HEAD"], text=True).strip() != base:
         raise ValueError("The reference snapshot changed after preparation. Run the workflow again.")
-    report, changes = validate_update(project, os.environ["TEST_DATA_BRANCH"], base)
+    report, changes, summary = validate_update(project, os.environ["TEST_DATA_BRANCH"], base)
     for path in changes:
         (REPO / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ARTIFACT / path, REPO / path)
 
-    record = write_record(REPO, report["images"])
+    record = write_record(REPO, summary)
     source = os.environ["GITHUB_REPOSITORY"].split("/")[-1]
     message = f"Update {project} golden images for {source} {report['revision']}"
     subprocess.run([*GIT, "--literal-pathspecs", "add", "--", *changes, str(record)], check=True)

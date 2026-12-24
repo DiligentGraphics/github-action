@@ -24,6 +24,16 @@ Update in `failed` mode
 | Added | Updated | Skipped |
 | ---: | ---: | ---: |
 | 1 | 1 | 1 |
+
+[Download difference images](https://github.com/DiligentGraphics/DiligentFX/actions/runs/123/artifacts/456)
+
+### Added images
+
+    GLTF/Cube/Added{attempt}_vk.png
+
+### Updated images
+
+    GLTF/Cube/Update_vk.png
 """
 
 
@@ -107,14 +117,21 @@ class PublishSnapshotTest(unittest.TestCase):
             self.assertEqual(len(current), attempt)
             name, = current.keys() - records.keys()
             self.assertTrue(name.endswith(".md"))
-            self.assertIn(SUMMARY.format(attempt=attempt).strip(), current[name])
-            for text in ("test-user", f"### Added images\n\n    GLTF/Cube/Added{attempt}_vk.png",
-                         "### Updated images\n\n    GLTF/Cube/Update_vk.png"):
-                self.assertIn(text, current[name])
+            self.assertTrue(current[name].startswith(SUMMARY.format(attempt=attempt) + "\nPublished by `test-user`"))
+            self.assertEqual(current[name].count("### Added images"), 1)
+            self.assertEqual(current[name].count("### Updated images"), 1)
             self.assertNotIn("Skip_vk.png", current[name])
             self.assertNotIn("GoldenImages/", current[name])
             self.assertIn(f"/radient/GoldenImageUpdates/{name}", (self.root / "summary.md").read_text())
             records = current
+
+    def test_reject_mismatched_summary_before_applying_changes(self):
+        with self.checkout("mismatch") as artifact:
+            summary = artifact / "update.md"
+            summary.write_text(summary.read_text().replace("Update_vk.png", "Other_vk.png"))
+            with self.assertRaisesRegex(ValueError, "image list"):
+                publish_snapshot.main()
+            self.assertEqual(git("DiligentTestData", "status", "--porcelain"), "")
 
     def test_snapshot_changed_while_awaiting_approval(self):
         base = git(self.remote, "rev-parse", "radient")

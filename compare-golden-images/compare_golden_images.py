@@ -170,6 +170,30 @@ def write_difference(path, reference, actual, delta):
     report.save(path, format="PNG")
 
 
+class DifferenceWriter:
+    """Keep each result folder flat without overwriting another test's image."""
+
+    def __init__(self, root):
+        self.root = root
+        self.names = set()
+
+    def write(self, name, passed, reference, actual, delta):
+        folder, status = ("Passed", "OK") if passed else ("Failed", "FAIL")
+        stem = Path(name).stem
+        # Chrome and native WebGPU captures have the same filename.
+        if name.startswith("Chrome/"):
+            stem += "_Chrome"
+        base = stem
+        index = 1
+        while stem.casefold() in self.names:
+            index += 1
+            stem = f"{base}_{index}"
+        self.names.add(stem.casefold())
+        relative = f"{folder}/{stem}_diff_{status}_.png"
+        write_difference(under(self.root, relative), reference, actual, delta)
+        return relative
+
+
 def compare_pixels(entry, actual, reference):
     """Return the comparison statistics and the RGB difference, if any."""
     if reference.size != actual.size:
@@ -194,16 +218,13 @@ def compare_pixels(entry, actual, reference):
     return result, delta
 
 
-def compare_image(entry, captures, references, output):
+def compare_image(entry, captures, references, differences):
     name = entry["path"]
     actual, _ = read_png(captures, name, "captured")
     reference, _ = read_png(references, name, "reference")
     result, delta = compare_pixels(entry, actual, reference)
     if delta is not None:
-        status = "OK" if result["passed"] else "FAIL"
-        difference = f"differences/{name[:-4]}_diff_{status}_.png"
-        write_difference(under(output, difference), reference, actual, delta)
-        result["difference"] = difference
+        result["difference"] = differences.write(name, result["passed"], reference, actual, delta)
     return result
 
 
@@ -218,10 +239,11 @@ def compare(captures, references, output, manifests):
 
     plan, manifest_errors = load_plan(captures, manifests)
     output.mkdir(parents=True, exist_ok=True)
+    differences = DifferenceWriter(output)
     results = []
     for entry in plan:
         try:
-            result = compare_image(entry, captures, references, output)
+            result = compare_image(entry, captures, references, differences)
         except (OSError, ValueError) as error:
             result = {"passed": False, "error": str(error)}
         image = {**entry, **result}

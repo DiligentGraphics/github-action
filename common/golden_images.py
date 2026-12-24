@@ -18,6 +18,16 @@ PROJECTS = {
 }
 
 
+def format_image_list(images):
+    sections = []
+    for action, title in (("add", "Added images"), ("update", "Updated images")):
+        paths = sorted(image["path"] for image in images if image["action"] == action)
+        if paths:
+            # Indented code keeps Markdown in contributor-supplied names literal.
+            sections.append(f"### {title}\n\n" + "\n".join(f"    {path}" for path in paths))
+    return "\n\n".join(sections)
+
+
 def check_windows_path(path):
     # Linux and browser captures must also be safe to check out on Windows.
     for part in path.split("/"):

@@ -95,8 +95,8 @@ jobs:
           assert report["summary"] == {"total": 2, "passed": 2, "failed": 0}
           tolerated, accepted = report["images"]
           assert tolerated["toleratedPixels"] == 2 and tolerated["badPixels"] == 0
-          assert tolerated["difference"] == "differences/frame_a_diff_OK_.png"
-          assert accepted["difference"] == "differences/flower_花_diff_OK_.png"
+          assert tolerated["difference"] == "Passed/frame_a_diff_OK_.png"
+          assert accepted["difference"] == "Passed/flower_花_diff_OK_.png"
           for image in report["images"]:
               assert (output / image["difference"]).is_file()
 
@@ -163,7 +163,7 @@ jobs:
           image, = report["images"]
           assert image["path"] == "frame_mismatch.png"
           assert image["passed"] is False and image["badPixels"] == 2
-          assert image["difference"] == "differences/frame_mismatch_diff_FAIL_.png"
+          assert image["difference"] == "Failed/frame_mismatch_diff_FAIL_.png"
           with Image.open(image["difference"]) as diff:
               assert diff.size == (4, 2)
               assert diff.getpixel((2, 1)) == (32, 0, 0)  # 16x amplified difference
@@ -179,8 +179,8 @@ jobs:
           assert report["summary"] == {"total": 2, "passed": 1, "failed": 1}
           error, = report["manifestErrors"]
           assert error["manifest"] == "missing.json"
-          assert Path("differences/frame_a_diff_OK_.png").is_file()
-          assert Path("differences/frame_mismatch_diff_FAIL_.png").is_file()
+          assert Path("Passed/frame_a_diff_OK_.png").is_file()
+          assert Path("Failed/frame_mismatch_diff_FAIL_.png").is_file()
 
       - name: Prepare a Linux capture for the update
         working-directory: .
@@ -306,6 +306,9 @@ jobs:
           assert f"/actions/runs/{os.environ['GITHUB_RUN_ID']}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']})" in summary
           path = "GLTF/CI_Smoke/CI_Smoke_vk.png"
           assert report["images"][0]["path"] == path
+          assert f"### Added images\n\n    {path}" in summary
+          assert "### Updated images" not in summary
+          assert "Download difference images" not in summary
           assert (Path("Captures") / path).read_bytes() == (root / "GoldenImages" / path).read_bytes()
           assert not (Path("DiligentTestData/GoldenImages") / path).exists()
 

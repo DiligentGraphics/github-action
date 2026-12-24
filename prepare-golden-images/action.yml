@@ -85,10 +85,20 @@ runs:
         REVISION: ${{ steps.source.outputs.revision }}
       run: python "$GITHUB_ACTION_PATH/prepare_update.py"
 
+    - name: Upload difference images
+      id: differences
+      if: ${{ steps.update.outputs.differences == 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.source.outputs.artifact }}-differences
+        path: GoldenImageDifferences
+        if-no-files-found: error
+
     - name: Summarize golden image changes
       shell: bash
       working-directory: ${{ github.workspace }}
       env:
+        DIFFERENCES_URL: ${{ steps.differences.outputs.artifact-url }}
         SUMMARY: |
           ## ${{ inputs.project }} golden images
 
@@ -101,7 +111,7 @@ runs:
           | Added | Updated | Skipped |
           | ---: | ---: | ---: |
           | ${{ steps.update.outputs.added }} | ${{ steps.update.outputs.updated }} | ${{ steps.update.outputs.skipped }} |
-      run: printf '%s\n' "$SUMMARY" | tee -a "$GITHUB_STEP_SUMMARY" > GoldenImageUpdate/update.md
+      run: python "$GITHUB_ACTION_PATH/prepare_update.py" --summary
 
     - name: Upload golden image update
       id: upload

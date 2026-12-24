@@ -292,7 +292,8 @@ List the expected manifests relative to `captures-path`, one per line.
 A missing or invalid manifest fails the action. You still get results for
 the valid manifests in `output-dir` (default `GoldenImageResults`).
 Set `artifact-name` to upload the report and difference images even on
-failure. Use a unique name for each matrix job.
+failure. Use a unique name for each matrix job. When images differ, the
+job summary links to the uploaded results.
 
 ### Standalone utility
 
@@ -341,12 +342,16 @@ contains per-image results and totals. If a manifest is missing or invalid,
 the report lists its name and error in `manifestErrors` and excludes all of
 its images from the totals.
 
-For each pair of matching dimensions with any RGB difference, even within
-tolerance, the comparator writes a PNG under `differences/` and records its
-path in `difference`. The filename ends in `_diff_OK_.png` if the comparison
-passes or `_diff_FAIL_.png` if it fails. The four panels show the reference,
-capture, absolute RGB difference, and 16x amplification. Exact RGB matches
-have no difference PNG.
+For each pair of matching dimensions with any RGB difference, the comparator
+writes a PNG and records its path in `difference`. The downloaded results
+group these images by comparison outcome.
+
+- `Failed/` contains differences outside tolerance (`_diff_FAIL_.png`).
+- `Passed/` contains differences within tolerance (`_diff_OK_.png`).
+
+Chrome filenames include `_Chrome` to distinguish them from native WebGPU.
+The four panels show the reference, capture, absolute RGB difference, and
+16x amplification. Exact RGB matches have no difference PNG.
 
 The log marks exact matches with `[PASS]`, differences within tolerance with
 `[DIFF]`, and failures with `[FAIL]`. Failed paths appear again at the end.
@@ -426,10 +431,17 @@ least one. Failed comparisons are fine. Previews and updates require successful
 rendering and complete captures for every selected backend. If the PR base
 has advanced, update or rebase the PR branch to trigger fresh builds.
 
-Set `dry-run` to `false` to request publication. Review the preparation
-summary and the `<project>Update-<short-sha>-<attempt>` artifact before
-approving. It contains `update.json`, `update.md` and the changed PNGs.
-Previews and unchanged runs include only the reports and skip approval.
+The job summary and `update.md` list every image selected for addition or
+replacement, including in a dry run. Use **Download difference images** to
+inspect the `Failed/` and `Passed/` folders. This link appears when at least
+one pair of same-size images differs. Differences within tolerance are
+available even when `failed` mode skips the image.
+
+Set `dry-run` to `false` to request publication. Review the summary and the
+`<project>Update-<short-sha>-<attempt>` artifact before approving. It contains
+`update.json`, `update.md` and the changed PNGs. Previews and unchanged runs
+skip approval and include only the reports in this artifact. The separate
+difference download remains available until its artifact expires.
 
 **Publishing rewrites the tip of `test-data-branch`.** Use a dedicated
 snapshot branch. Configure the `golden-images` environment with required
