@@ -1,12 +1,6 @@
 name: "DiligentGraphics: Clean Disk Space"
 description: "Free disk space on Ubuntu runners for Android builds"
 
-inputs:
-  preserve-android-ndk:
-    description: Android NDK version to preserve
-    required: false
-    default: "30.0.16248370"
-
 runs:
   using: "composite"
   steps:
@@ -31,17 +25,19 @@ runs:
 
     - name: Remove unused Android NDKs
       shell: bash
-      env:
-        NDK_VERSION: ${{ inputs.preserve-android-ndk }}
       run: |
+        if [[ -z "${ANDROID_NDK_VERSION:-}" ]]; then
+          echo "ANDROID_NDK_VERSION is unset. Skipping NDK cleanup."
+          exit 0
+        fi
         ndk_dir="${ANDROID_HOME:-}/ndk"
         version_pattern='^[0-9]+\.[0-9]+\.[0-9]+$'
         if [[ -z "${ANDROID_HOME:-}" || ! -d "$ndk_dir" ]]; then
           echo "::warning::Android NDK directory not found. Skipping NDK cleanup."
           exit 0
         fi
-        keep="$ndk_dir/$NDK_VERSION"
-        if [[ ! "$NDK_VERSION" =~ $version_pattern || ! -d "$keep" || -L "$keep" ]]; then
+        keep="$ndk_dir/$ANDROID_NDK_VERSION"
+        if [[ ! "$ANDROID_NDK_VERSION" =~ $version_pattern || ! -d "$keep" || -L "$keep" ]]; then
           echo "::warning::Cannot verify the requested Android NDK. Skipping NDK cleanup."
           exit 0
         fi

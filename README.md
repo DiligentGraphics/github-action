@@ -510,14 +510,20 @@ python -m unittest discover -s publish-golden-images -v
 ## clean-disk-ubuntu
 
 Frees disk space for Android builds on GitHub-hosted Ubuntu runners.
-Keeps cached JDKs and the specified Android NDK (default `30.0.16248370`).
-If the requested NDK is missing, all installed NDKs are kept.
+Keeps cached JDKs and the Android NDK selected by the workflow's
+`ANDROID_NDK_VERSION`. If the variable is unset or the selected NDK is
+unavailable, cleanup keeps all installed NDKs.
 
 ```yml
-- name: Clean Disk
-  uses: DiligentGraphics/github-action/clean-disk-ubuntu@master
-  with:
-    preserve-android-ndk: '30.0.16248370'
+env:
+  ANDROID_NDK_VERSION: '30.0.16248370'
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Clean Disk
+        uses: DiligentGraphics/github-action/clean-disk-ubuntu@master
 ```
 
 
